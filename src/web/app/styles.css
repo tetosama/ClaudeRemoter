@@ -344,7 +344,7 @@ p { margin: 0; }
 
 /* ------------------------------------------------------------------ login */
 
-.auth { position: relative; isolation: isolate; display: flex; height: var(--app-height); overflow: auto; padding: 32px 24px; }
+.auth { position: relative; isolation: isolate; display: flex; height: var(--app-height); overflow: auto; padding: calc(32px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left)); }
 .auth-backdrop {
   position: fixed;
   inset: 0;
@@ -381,7 +381,9 @@ p { margin: 0; }
 
 /* ------------------------------------------------------------------ shell */
 
-.app-shell { position: relative; isolation: isolate; display: flex; height: var(--app-height); min-height: 0; overflow: hidden; }
+/* Safe-area padding matters when launched full screen from the Home Screen (standalone mode). */
+.app-shell { position: relative; isolation: isolate; display: flex; height: var(--app-height); min-height: 0; overflow: hidden;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 .sidebar {
   position: relative;
   z-index: 20;
@@ -635,7 +637,8 @@ details[open] > summary > .chev { transform: rotate(180deg); }
 .markdown strong { font-weight: 600; }
 .markdown blockquote { padding: 2px 0 2px 14px; border-left: 3px solid var(--border-strong); color: var(--text-2); }
 .markdown hr { border: 0; border-top: 1px solid var(--border); margin: 20px 0; }
-.markdown :not(pre) > code { font-size: 0.86em; padding: 2px 6px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border); white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+/* clone: when inline code wraps, each line fragment keeps its own padding, border and rounded ends. */
+.markdown :not(pre) > code { font-size: 0.86em; padding: 2px 6px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border); white-space: normal; overflow-wrap: anywhere; word-break: break-word; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .markdown .code-block { position: relative; border-radius: var(--r-lg); border: 1px solid var(--border); overflow: hidden; background: color-mix(in srgb, var(--surface) 55%, transparent); }
 .markdown .code-head { display: flex; justify-content: space-between; align-items: center; height: 34px; padding: 0 8px 0 14px; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-3); border-bottom: 1px solid var(--border); }
 .markdown .code-copy { font-family: var(--font-sans); font-size: 12px; padding: 3px 8px; border-radius: 6px; color: var(--text-2); transition: background var(--d-fast) ease; }
@@ -931,12 +934,28 @@ details[open] > summary > .chev { transform: rotate(180deg); }
 
 @media (max-width: 760px) {
   body { overscroll-behavior: none; }
-  .auth { padding: 20px 16px; }
+  /* iOS zooms the page into any focused field whose text is under 16px. */
+  .input, .path-input input { font-size: 16px; }
+  .auth { padding: calc(20px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); }
+  /* Safari paints the margins it reserves for its own controls (and the area under them) with the
+     body colour. Keep the glows off the right and bottom edges so the page meets them seamlessly. */
+  .glass-backdrop {
+    background:
+      radial-gradient(80% 55% at 15% 0%, color-mix(in srgb, var(--glow-a) 15%, transparent), transparent),
+      radial-gradient(60% 40% at 0% 55%, color-mix(in srgb, var(--glow-b) 7%, transparent), transparent),
+      var(--bg);
+  }
+  .auth-backdrop {
+    background:
+      radial-gradient(70% 45% at 25% 22%, color-mix(in srgb, var(--glow-a) 22%, transparent), transparent),
+      radial-gradient(55% 28% at 10% 64%, color-mix(in srgb, var(--glow-b) 12%, transparent), transparent),
+      var(--bg);
+  }
   .auth-panel { padding: 28px 24px; border-radius: 26px; }
-  .app-shell { display: block; }
+  .app-shell { display: block; padding-bottom: 0; }
   .sidebar {
     position: fixed;
-    inset: 10px auto 10px 10px;
+    inset: calc(10px + env(safe-area-inset-top)) auto calc(10px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left));
     height: auto;
     margin: 0;
     z-index: 70;
@@ -979,7 +998,7 @@ details[open] > summary > .chev { transform: rotate(180deg); }
   .option-grid { grid-template-columns: 1fr; }
   .composer-wrap { padding: 4px 0 max(10px, env(safe-area-inset-bottom)); }
   .composer { padding: 10px 10px 8px; }
-  .composer textarea { min-height: 44px; font-size: 16px; }
+  .composer textarea { min-height: 34px; font-size: 16px; }
   .composer-actions { gap: 3px; }
   .composer-session-controls { flex: 1 1 auto; gap: 3px; }
   .composer-session-controls select { height: 30px; padding: 0 20px 0 8px; font-size: 12px; background-position: calc(100% - 11px) 13px, calc(100% - 7px) 13px; }
@@ -991,6 +1010,13 @@ details[open] > summary > .chev { transform: rotate(180deg); }
   .disclaimer { display: none; }
   .global-error { top: 68px; }
   .welcome { justify-content: flex-start; padding: 10vh 16px 24px; }
+  /* While typing (keyboard up) give the conversation the room: hide the top bar and the
+     attachment/model row, and keep only the send button, beside the text. */
+  .main-pane:has(.composer textarea:focus) .mobile-bar { display: none; }
+  .composer:has(textarea:focus) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px; padding: 6px 6px 6px 10px; }
+  .composer:has(textarea:focus) .upload-chips { grid-column: 1 / -1; }
+  .composer:has(textarea:focus) .composer-actions { display: contents; }
+  .composer:has(textarea:focus) .composer-actions > :not(.send-button) { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

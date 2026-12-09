@@ -35,7 +35,7 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
           <div className="field">
             <label className="label" htmlFor="password">Access password</label>
             <div className="password-input">
-              <input id="password" className="input" autoFocus autoComplete="current-password" type={visible ? "text" : "password"}
+              <input id="password" className="input" autoFocus autoComplete="current-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} type={visible ? "text" : "password"}
                 value={password} onChange={(event) => setPassword(event.target.value)} placeholder="The password you set during setup" />
               <button type="button" className="btn ghost icon sm" onClick={() => setVisible((value) => !value)}
                 aria-label={visible ? "Hide password" : "Show password"}>{visible ? <EyeOff size={15} /> : <Eye size={15} />}</button>

@@ -1,5 +1,5 @@
 // Chat panel: transcript, live streaming, uploads, interaction cards and the message composer.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { MessageView, ProcessView, buildTranscript } from "@/entities/message";
 import { useLiveSession } from "@/features/live-session";
 import { Markdown } from "@/shared/ui/Markdown";
@@ -38,6 +38,14 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const [question, setQuestion] = useState<{ interactionId: string; questions: QuestionDto[] } | null>(null);
   const [permission, setPermission] = useState<{ interactionId: string; toolName: string; input: unknown } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // Grow the composer with its text (CSS max-height caps it); iOS Safari has no field-sizing.
+  useLayoutEffect(() => {
+    const node = textareaRef.current;
+    if (!node) return;
+    node.style.height = "auto";
+    node.style.height = `${node.scrollHeight}px`;
+  }, [text]);
   const composerGlass = useGlass<HTMLDivElement>("composer");
   const buttonGlass = useGlass<HTMLButtonElement>("button");
   const panelGlass = useGlass<HTMLDivElement>("panel");
@@ -159,6 +167,11 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const renderMessage = (message: MessageDto, key: string) => <MessageView key={key} message={message}
     onFork={message.id.startsWith("optimistic-") ? undefined : () => forkAt(message.id)} />;
   const working = session.state === "running" || session.state === "waiting";
+  // Keep the message box focused when send/stop is tapped: blurring it would close the keyboard
+  // and, on phones, restore the hidden toolbar row so the button jumps out from under the finger.
+  const keepComposerFocus = (event: MouseEvent<HTMLButtonElement>) => {
+    if (document.activeElement === textareaRef.current) event.preventDefault();
+  };
   return (
     <div className="chat-layout" data-session-id={session.id}>
       <section className="chat-column">
@@ -198,7 +211,7 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
               </div>)}</div>}
               <textarea aria-label="Message to Claude" value={text} onChange={(event) => setText(event.target.value)}
                 onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); } }}
-                placeholder={working ? "Claude is working…" : "Message Claude. Shift + Enter for a new line"} />
+                placeholder={working ? "Claude is working…" : "Message Claude"} rows={1} ref={textareaRef} />
               <div className="composer-actions">
                 <label className="attach-button tool-btn" title="Upload images or files">{uploading ? <LoaderCircle size={17} className="spin" /> : <Paperclip size={17} />}<input type="file" multiple onChange={(event) => {
                   void uploadFiles(event.target.files); event.currentTarget.value = "";
@@ -220,11 +233,11 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
                 <span className="spacer" />
                 <span className={`connection ${live.status}`} title={`Live connection: ${live.status}`} />
                 {working ?
-                  <button key="stop" className="send-button stop-button glass-surface" ref={buttonGlass} onClick={() => live.send({ type: "interrupt" })} aria-label="Stop" title="Stop"><span className="ring" /><Square size={12} fill="currentColor" /></button> :
-                  <button key="send" className="send-button glass-surface" ref={buttonGlass} onClick={send} disabled={live.status !== "open" || (!text.trim() && !uploads.length)} aria-label="Send" title="Send"><ArrowUp size={17} strokeWidth={2.4} /></button>}
+                  <button key="stop" className="send-button stop-button glass-surface" ref={buttonGlass} onMouseDown={keepComposerFocus} onClick={() => live.send({ type: "interrupt" })} aria-label="Stop" title="Stop"><span className="ring" /><Square size={12} fill="currentColor" /></button> :
+                  <button key="send" className="send-button glass-surface" ref={buttonGlass} onMouseDown={keepComposerFocus} onClick={send} disabled={live.status !== "open" || (!text.trim() && !uploads.length)} aria-label="Send" title="Send"><ArrowUp size={17} strokeWidth={2.4} /></button>}
               </div>
             </div>
-            <p className="disclaimer">Runs on this Mac · Tool calls and files stay local</p>
+            <p className="disclaimer">Enter to send · Shift + Enter for a new line · Runs on this Mac</p>
           </div>
         </div>
       </section>
