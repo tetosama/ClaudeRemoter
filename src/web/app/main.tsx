@@ -37,7 +37,23 @@ window.addEventListener("orientationchange", settleViewportGeometry, { passive: 
 window.visualViewport?.addEventListener("resize", syncViewportGeometry, { passive: true });
 window.visualViewport?.addEventListener("scroll", syncViewportGeometry, { passive: true });
 document.addEventListener("focusin", settleViewportGeometry, { passive: true });
-document.addEventListener("focusout", settleViewportGeometry, { passive: true });
+document.addEventListener("focusout", () => {
+  // After the keyboard closes, iOS Safari can leave the document scrolled even though
+  // body overflow is hidden. Taps then hit-test against a shifted page and controls
+  // near the top (the menu button) miss. Scroll back once no text field has focus.
+  window.setTimeout(() => {
+    if (!isTextField(document.activeElement) && (window.scrollY || window.scrollX)) window.scrollTo(0, 0);
+    settleViewportGeometry();
+  }, 0);
+}, { passive: true });
+
+// Whether an element brings up the on-screen keyboard.
+function isTextField(element: Element | null): boolean {
+  if (!element) return false;
+  if (element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) return true;
+  if (element instanceof HTMLInputElement) return !["button", "checkbox", "radio", "submit", "file", "range"].includes(element.type);
+  return element instanceof HTMLElement && element.isContentEditable;
+}
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

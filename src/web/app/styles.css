@@ -32,6 +32,9 @@ html, body { margin: 0; min-height: 100%; height: 100%; }
 body { overflow: hidden; background: var(--bg); }
 button, input, textarea, select { font: inherit; }
 button { color: inherit; }
+/* Disable double-tap-to-zoom on controls: otherwise iOS Safari swallows a tap that
+   follows another one quickly, so buttons such as the menu sometimes "do nothing". */
+button, a, input, select, textarea, summary { touch-action: manipulation; }
 button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .splash { height: var(--app-height); display: grid; place-content: center; justify-items: center; color: var(--muted); gap: 14px; }
@@ -64,8 +67,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .terminal-ghost { position: absolute; left: 12%; top: 47%; color: rgba(193,205,181,.27); font: 14px/2 ui-monospace, SFMono-Regular, Menlo, monospace; transform: rotate(-3deg); }
 .terminal-ghost span { color: rgba(216,120,80,.32); }
 
-.app-shell { height: var(--app-height); min-height: 0; display: grid; grid-template-columns: 292px minmax(0, 1fr); background: var(--bg); }
-.sidebar { background: #101310; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; z-index: 20; }
+.app-shell { height: var(--app-height); min-height: 0; display: grid; grid-template-columns: 292px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); background: var(--bg); }
+.sidebar { background: #101310; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; min-height: 0; z-index: 20; }
 .sidebar-head { height: 72px; padding: 18px 18px 14px; display: flex; justify-content: space-between; align-items: center; }
 .new-session { margin: 6px 14px 18px; padding: 11px 13px; border-radius: 8px; border: 1px solid #714432; color: #efaa88; background: rgba(117,58,38,.16); text-align: left; cursor: pointer; }
 .new-session:hover { background: rgba(157,74,46,.22); border-color: #995b42; }
@@ -100,7 +103,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 .main-pane, .chat-layout, .chat-column { min-width: 0; min-height: 0; }
 .main-pane { height: 100%; position: relative; }
-.chat-layout { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 252px; }
+.chat-layout { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 252px; grid-template-rows: minmax(0, 1fr); }
 .chat-column { display: grid; grid-template-areas: "header" "notice" "transcript" "composer"; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; background: #111411; }
 .chat-header { grid-area: header; min-height: 74px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 12px 22px; }
 .chat-header > div:first-child { min-width: 0; flex: 1 1 auto; }
@@ -238,7 +241,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .mobile-only { display: block; }
   .main-pane { height: 100%; }
   .chat-layout { height: calc(100% - 48px); }
-  .mobile-bar { display: flex; height: 48px; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); padding: 0 9px; background: #101310; }
+  .mobile-bar { position: relative; z-index: 10; display: flex; height: 48px; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 0 9px 0 max(2px, env(safe-area-inset-left)); background: #101310; }
+  .mobile-bar .icon-button { flex: none; width: 44px; height: 44px; }
   .mobile-bar span { font-size: 12px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .chat-header { display: none; }
   .transcript { padding: 18px 11px 26px; }

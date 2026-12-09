@@ -1,14 +1,17 @@
 // Loads, validates, and derives all runtime settings, paths, and secret redaction.
 import { execFileSync } from "node:child_process";
 import { homedir, hostname, networkInterfaces } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { access, mkdir, readFile, realpath, stat } from "node:fs/promises";
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 
 export interface StoredConfig {
   host: string;
   port: number;
+  /** Absolute path of the Claude Code command to run, e.g. `claude` or a wrapper such as `claude-work`. */
   claudePath: string;
+  /** Config directory used by that command (settings.json, projects/). Defaults to $CLAUDE_CONFIG_DIR or ~/.claude. */
+  claudeConfigDir?: string;
   projectRoot: string;
   localHostname: string;
   maxActiveSessions: number;
@@ -61,6 +64,55 @@ export function localIpAddresses(): string[] {
   return [...values];
 }
 
+// The config directory Claude Code uses when CLAUDE_CONFIG_DIR is not set.
+export function defaultClaudeConfigDir(): string {
+  return join(homedir(), ".claude");
+}
+
+// Pick the Claude config directory: runtime override, then config.json, then the environment, then ~/.claude.
+export function resolveClaudeConfigDir(stored?: string): string {
+  return resolve(process.env.CLAUDE_REMOTER_CLAUDE_CONFIG_DIR
+    || stored
+    || process.env.CLAUDE_CONFIG_DIR
+    || defaultClaudeConfigDir());
+}
+
+// Resolve a Claude command given as a bare name on PATH (e.g. "claude-work") or as a path.
+export function resolveClaudeCommand(command: string): string {
+  const value = command.trim();
+  if (!value) throw new Error("Claude command cannot be empty");
+  if (value.includes("/") || value.startsWith("~")) {
+    return resolve(value.startsWith("~") ? join(homedir(), value.slice(1)) : value);
+  }
+  try {
+    const found = execFileSync("which", [value], { encoding: "utf8" }).trim();
+    if (found) return resolve(found);
+  } catch {
+    // Reported below.
+  }
+  throw new Error(`Could not find the "${value}" command on PATH; pass its absolute path instead`);
+}
+
+// Guess the config directory of a Claude command: wrappers named claude-<name>
+// conventionally keep theirs in ~/.claude-<name> (for example claude-work -> ~/.claude-work).
+export function guessClaudeConfigDir(claudePath: string): string {
+  const name = basename(claudePath);
+  const match = /^claude-([A-Za-z0-9._-]+)$/.exec(name);
+  if (match) {
+    const candidate = join(homedir(), `.claude-${match[1]}`);
+    if (existsSync(candidate)) return candidate;
+  }
+  return resolve(process.env.CLAUDE_CONFIG_DIR || defaultClaudeConfigDir());
+}
+
+// Point this process (and the Claude processes it spawns) at the configured config
+// directory. The Agent SDK's in-process helpers (listSessions, forkSession, ...) read
+// CLAUDE_CONFIG_DIR too. Wrappers such as claude-work may still override it for the CLI.
+export function applyClaudeConfigDirEnv(claudeConfigDir: string): void {
+  if (claudeConfigDir === defaultClaudeConfigDir()) delete process.env.CLAUDE_CONFIG_DIR;
+  else process.env.CLAUDE_CONFIG_DIR = claudeConfigDir;
+}
+
 // Read, validate, and enrich config.json and auth.json into a runtime configuration.
 export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
   const dataDir = getDataDir();
@@ -79,7 +131,7 @@ export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
     await access(config.claudePath, constants.X_OK);
     await mkdir(join(dataDir, "uploads"), { recursive: true, mode: 0o700 });
     await mkdir(join(dataDir, "logs"), { recursive: true, mode: 0o700 });
-    const claudeConfigDir = resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"));
+    const claudeConfigDir = resolveClaudeConfigDir(config.claudeConfigDir);
     const uploadDir = join(dataDir, "uploads");
     return {
       ...config,
@@ -104,6 +156,9 @@ function validateStoredConfig(config: StoredConfig, auth: StoredAuth): void {
   if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) throw new Error("Invalid port");
   for (const value of [config.claudePath, config.projectRoot]) {
     if (!value || !resolve(value).startsWith("/")) throw new Error("Config paths must be absolute");
+  }
+  if (config.claudeConfigDir !== undefined && (typeof config.claudeConfigDir !== "string" || !config.claudeConfigDir.startsWith("/"))) {
+    throw new Error("claudeConfigDir must be an absolute path");
   }
   if (!auth.passwordSalt || !auth.passwordHash || !auth.sessionSecret) throw new Error("Invalid auth.json");
 }

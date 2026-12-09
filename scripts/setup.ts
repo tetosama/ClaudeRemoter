@@ -1,5 +1,4 @@
 import { once } from "node:events";
-import { execFileSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -9,6 +8,8 @@ import { hashPassword, newSessionSecret } from "../src/server/infra/auth.js";
 import {
   defaultLocalHostname,
   getDataDir,
+  guessClaudeConfigDir,
+  resolveClaudeCommand,
   localIpAddresses,
   preferredLanHost,
   type StoredAuth,
@@ -40,11 +41,14 @@ try {
 
 const defaultPort = Number(process.env.CLAUDE_REMOTER_PORT || previous.port || 8443);
 const port = await readPort(defaultPort);
+const claudePath = await readClaudeCommand();
+const claudeConfigDir = await readClaudeConfigDir(claudePath);
 
 const config: StoredConfig = {
   host: process.env.CLAUDE_REMOTER_HOST || previous.host || "0.0.0.0",
   port,
-  claudePath: process.env.CLAUDE_PATH ? resolve(process.env.CLAUDE_PATH) : previous.claudePath || findClaude(),
+  claudePath,
+  claudeConfigDir,
   projectRoot: resolve(process.env.CLAUDE_REMOTER_PROJECT_ROOT || previous.projectRoot || homedir()),
   localHostname,
   maxActiveSessions: previous.maxActiveSessions || 3,
@@ -52,16 +56,38 @@ const config: StoredConfig = {
 await writePrivateJson(configPath, config);
 
 const displayHost = preferredLanHost(localHostname, localIpAddresses());
+process.stdout.write(`\nClaude command: ${claudePath}\nClaude config dir: ${claudeConfigDir}\n`);
 process.stdout.write(`\nSetup complete.\nOpen: http://${displayHost}:${config.port}\n`);
 process.stdout.write("Run npm start, then open that address from a browser on your LAN.\n");
 
-function findClaude(): string {
-  const configured = process.env.CLAUDE_PATH;
-  if (configured) return resolve(configured);
+// Pick the Claude command: CLAUDE_COMMAND / CLAUDE_PATH, else ask (default: `claude`).
+async function readClaudeCommand(): Promise<string> {
+  const fromEnv = process.env.CLAUDE_COMMAND || process.env.CLAUDE_PATH;
+  if (fromEnv) return resolveClaudeCommand(fromEnv);
+  const fallback = "claude";
+  const answer = await ask(`Claude command, a name on PATH or a path (press Enter for ${fallback}): `);
+  return resolveClaudeCommand(answer || fallback);
+}
+
+// Pick the config directory the command uses (settings.json, projects/).
+async function readClaudeConfigDir(command: string): Promise<string> {
+  const fromEnv = process.env.CLAUDE_REMOTER_CLAUDE_CONFIG_DIR;
+  if (fromEnv) return resolve(fromEnv);
+  const fallback = command === previous.claudePath && previous.claudeConfigDir
+    ? previous.claudeConfigDir
+    : guessClaudeConfigDir(command);
+  const answer = await ask(`Claude config directory used by that command (press Enter for ${fallback}): `);
+  return resolve(answer ? answer.replace(/^~(?=$|\/)/, homedir()) : fallback);
+}
+
+// Ask one question on an interactive terminal; returns "" when non-interactive or on EOF.
+async function ask(prompt: string): Promise<string> {
+  if (!process.stdin.isTTY) return "";
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    return resolve(execFileSync("which", ["claude"], { encoding: "utf8" }).trim());
-  } catch {
-    throw new Error("Could not find the claude executable; set its path via CLAUDE_PATH");
+    return (await Promise.race([rl.question(prompt), once(rl, "close").then(() => "")])).trim();
+  } finally {
+    rl.close();
   }
 }
 
@@ -71,20 +97,12 @@ async function writePrivateJson(path: string, value: unknown): Promise<void> {
 }
 
 async function readPort(defaultPort: number): Promise<number> {
-  if (process.env.CLAUDE_REMOTER_PORT || !process.stdin.isTTY) return defaultPort;
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const answer = (await Promise.race([
-      rl.question(`Listen port (press Enter for ${defaultPort}): `),
-      once(rl, "close").then(() => ""),
-    ])).trim();
-    if (!answer) return defaultPort;
-    const port = Number(answer);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Port must be an integer between 1 and 65535");
-    return port;
-  } finally {
-    rl.close();
-  }
+  if (process.env.CLAUDE_REMOTER_PORT) return defaultPort;
+  const answer = await ask(`Listen port (press Enter for ${defaultPort}): `);
+  if (!answer) return defaultPort;
+  const port = Number(answer);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Port must be an integer between 1 and 65535");
+  return port;
 }
 
 async function readSecret(prompt: string): Promise<string> {

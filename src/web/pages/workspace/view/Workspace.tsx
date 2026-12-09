@@ -92,6 +92,13 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
   // Switch the selected project and clear the previous session selection.
   const selectProject = (id: string) => { setProjectId(id); setSessionId(null); };
 
+  // Open the mobile drawer, dismissing the on-screen keyboard first so the
+  // drawer is not laid out against a shrunken, shifted viewport.
+  const openMobileNav = () => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setMobileNav(true);
+  };
+
   // End the authenticated session on the backend and return to the login screen.
   const logout = async () => {
     await api("/api/auth/logout", { method: "POST" });
@@ -136,7 +143,7 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
       {mobileNav && <button className="nav-scrim" onClick={() => setMobileNav(false)} aria-label="Close navigation" />}
 
       <section className="main-pane">
-        <header className="mobile-bar"><button className="icon-button" onClick={() => setMobileNav(true)} aria-label="Open navigation">☰</button>
+        <header className="mobile-bar"><button className="icon-button" onClick={openMobileNav} aria-label="Open navigation">☰</button>
           <span>{selectedSession?.title || "Claude Remoter"}</span></header>
         {error && <div className="global-error"><span>{error}</span><button onClick={() => setError("")}>×</button></div>}
         {selectedSession && config && selectedProject ? (

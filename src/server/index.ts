@@ -9,13 +9,14 @@ import websocket from "@fastify/websocket";
 import fastifyStatic from "@fastify/static";
 import chokidar from "chokidar";
 import { AgentManager } from "./session/agent-manager.js";
-import { loadRuntimeConfig, localIpAddresses, preferredLanHost, redactSecrets } from "./infra/config.js";
+import { applyClaudeConfigDirEnv, loadRuntimeConfig, localIpAddresses, preferredLanHost, redactSecrets } from "./infra/config.js";
 import { AppDatabase } from "./data/db.js";
 import { registerRoutes } from "./http/routes.js";
 
 process.umask(0o077);
 
 const config = await loadRuntimeConfig();
+applyClaudeConfigDirEnv(config.claudeConfigDir);
 const app = Fastify({
   logger: {
     level: process.env.LOG_LEVEL || "info",

@@ -23,7 +23,7 @@ Claude Remoter is a web console for Claude Code that runs entirely on your own m
 
 Notes for Linux:
 
-- A `claude` installed via the official install script usually lives in `~/.local/bin`; if it cannot be found at runtime, set the `CLAUDE_PATH` environment variable before setup, or specify an absolute path in `config.json` later.
+- A `claude` installed via the official install script usually lives in `~/.local/bin`; if it cannot be found at runtime, enter its absolute path at the setup prompt (or set `CLAUDE_COMMAND`), or edit `claudePath` in `config.json` later.
 - Alpine (musl) ships no prebuilt better-sqlite3 binary, so `npm install` needs `python3`, `make`, and `g++` on the machine to compile it.
 - Linux does not resolve `<hostname>.local` by default (mDNS/Avahi needs extra configuration); access the server by its LAN IP instead.
 
@@ -40,6 +40,8 @@ npm run setup
 
 - `auth.json`: the scrypt password hash and a random cookie secret
 - `config.json`: the listen address, Claude path, and project root
+
+It also asks which Claude command to run and which config directory that command uses (see [Custom Claude command](#custom-claude-command)); press Enter to keep the plain `claude` and `~/.claude`.
 
 All secret files are readable only by the current system user. Do not share `auth.json` or `settings.json`.
 
@@ -62,7 +64,7 @@ The default address is `http://<Mac name>.local:8443`; on Linux use the LAN IP i
 
 ## Usage
 
-1. After signing in, the app discovers existing projects and sessions from `~/.claude/projects`.
+1. After signing in, the app discovers existing projects and sessions from `~/.claude/projects` (or the `projects/` of the configured `claudeConfigDir`).
 2. The "＋" button opens the server-side directory picker; its scope defaults to the current user's home.
 3. After creating a session, you can pick the model, permission mode, and Effort level before sending the first message.
 4. Pending permission or question prompts appear as inline cards; after a brief disconnect the browser reconnects and replays events cached by the current process.
@@ -95,9 +97,22 @@ The raw conversation still uses Claude Code's JSONL transcript as the source of 
 
 - `host`: defaults to `0.0.0.0`
 - `port`: defaults to `8443`
-- `claudePath`: absolute path to the local Claude CLI
+- `claudePath`: absolute path to the Claude command to run (the official `claude` or a wrapper such as `claude-work`)
+- `claudeConfigDir`: the config directory that command uses (its `settings.json` and `projects/`); defaults to `$CLAUDE_CONFIG_DIR` or `~/.claude`
 - `projectRoot`: the root the web directory browser may browse
 - `maxActiveSessions`: defaults to `3`
+
+### Custom Claude command
+
+You can run a wrapper script or alternative build instead of the plain `claude`, for example a `claude-work` that sets its own `CLAUDE_CONFIG_DIR=~/.claude-work`. Enter the command name (looked up on `PATH`) or a path when setup asks, or set it non-interactively:
+
+```bash
+CLAUDE_COMMAND=claude-work npm run setup
+```
+
+Setup then proposes the matching config directory: for a command named `claude-<name>` it uses `~/.claude-<name>` when that directory exists, otherwise `$CLAUDE_CONFIG_DIR` or `~/.claude`. Set `CLAUDE_REMOTER_CLAUDE_CONFIG_DIR` to choose it explicitly. The web UI reads models from that directory's `settings.json` and sessions from its `projects/`, and the server exports it as `CLAUDE_CONFIG_DIR` to the Claude processes it starts, so it must match the directory the command really uses.
+
+The command must be executable by the user who runs the server and must forward its arguments to Claude Code (for example `exec claude "$@"`).
 
 The web model list reads and deduplicates only these fields; it does not call the third-party gateway's model enumeration endpoint:
 

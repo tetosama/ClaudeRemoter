@@ -1,8 +1,15 @@
-import { mkdir, mkdtemp, realpath, symlink } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { isPathInside, preferredLanHost, redactSecrets } from "../../src/server/infra/config.js";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  guessClaudeConfigDir,
+  isPathInside,
+  preferredLanHost,
+  redactSecrets,
+  resolveClaudeCommand,
+  resolveClaudeConfigDir,
+} from "../../src/server/infra/config.js";
 
 describe("configuration security", () => {
   it("prefers a private LAN address for phones", () => {
@@ -30,5 +37,48 @@ describe("configuration security", () => {
     await Promise.all([mkdir(root), mkdir(outside)]);
     await symlink(outside, join(root, "escape"));
     expect(isPathInside(await realpath(root), await realpath(join(root, "escape")))).toBe(false);
+  });
+});
+
+describe("custom Claude command", () => {
+  const saved = { ...process.env };
+  afterEach(() => {
+    for (const key of ["HOME", "PATH", "CLAUDE_CONFIG_DIR", "CLAUDE_REMOTER_CLAUDE_CONFIG_DIR"]) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+
+  it("resolves a wrapper command by name on PATH or by path", async () => {
+    const bin = await realpath(await mkdtemp(join(tmpdir(), "remoter-bin-")));
+    const wrapper = join(bin, "claude-work");
+    await writeFile(wrapper, "#!/bin/sh\nexec claude \"$@\"\n");
+    await chmod(wrapper, 0o755);
+    process.env.PATH = `${bin}:${saved.PATH}`;
+    expect(resolveClaudeCommand("claude-work")).toBe(wrapper);
+    expect(resolveClaudeCommand(wrapper)).toBe(wrapper);
+    expect(() => resolveClaudeCommand("claude-definitely-missing")).toThrow(/Could not find/);
+  });
+
+  it("guesses ~/.claude-<name> for claude-<name> wrappers", async () => {
+    const home = await mkdtemp(join(tmpdir(), "remoter-home-"));
+    await mkdir(join(home, ".claude-work"));
+    process.env.HOME = home;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    expect(guessClaudeConfigDir("/usr/local/bin/claude-work")).toBe(join(home, ".claude-work"));
+    expect(guessClaudeConfigDir("/usr/local/bin/claude-other")).toBe(join(home, ".claude"));
+    expect(guessClaudeConfigDir("/usr/local/bin/claude")).toBe(join(home, ".claude"));
+  });
+
+  it("prefers the runtime override, then config.json, then CLAUDE_CONFIG_DIR", () => {
+    process.env.HOME = "/home/test";
+    delete process.env.CLAUDE_REMOTER_CLAUDE_CONFIG_DIR;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    expect(resolveClaudeConfigDir()).toBe("/home/test/.claude");
+    process.env.CLAUDE_CONFIG_DIR = "/env/dir";
+    expect(resolveClaudeConfigDir()).toBe("/env/dir");
+    expect(resolveClaudeConfigDir("/stored/dir")).toBe("/stored/dir");
+    process.env.CLAUDE_REMOTER_CLAUDE_CONFIG_DIR = "/override/dir";
+    expect(resolveClaudeConfigDir("/stored/dir")).toBe("/override/dir");
   });
 });

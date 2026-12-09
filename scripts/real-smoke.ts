@@ -1,18 +1,19 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
-import { homedir } from "node:os";
 import { deleteSession, forkSession, query } from "@anthropic-ai/claude-agent-sdk";
 import { configuredModels } from "../src/server/session/models.js";
+import { applyClaudeConfigDirEnv, guessClaudeConfigDir, resolveClaudeCommand } from "../src/server/infra/config.js";
 
 if (process.env.CLAUDE_REMOTER_REAL_SMOKE !== "1") {
   throw new Error("The real smoke test calls the current model gateway. Set CLAUDE_REMOTER_REAL_SMOKE=1 to run it.");
 }
 
 const cwd = await mkdtemp(join(tmpdir(), "claude-remoter-real-smoke-"));
-const claudePath = execFileSync("which", ["claude"], { encoding: "utf8" }).trim();
-const [model] = await configuredModels(join(homedir(), ".claude"));
+const claudePath = resolveClaudeCommand(process.env.CLAUDE_COMMAND || process.env.CLAUDE_PATH || "claude");
+const claudeConfigDir = process.env.CLAUDE_REMOTER_CLAUDE_CONFIG_DIR || guessClaudeConfigDir(claudePath);
+applyClaudeConfigDirEnv(claudeConfigDir);
+const [model] = await configuredModels(claudeConfigDir);
 if (!model) throw new Error("No model in settings.json");
 const ids: string[] = [];
 try {
