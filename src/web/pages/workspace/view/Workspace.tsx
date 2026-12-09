@@ -1,5 +1,5 @@
 // Workspace shell: project and session navigation, session creation and the chat pane.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type TouchEvent } from "react";
 import { DirectoryPicker } from "@/features/directory-picker";
 import { ChatPanel } from "@/widgets/chat";
 import { Welcome } from "./Welcome";
@@ -98,6 +98,17 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     setMobileNav(true);
   };
+  // On touch screens open the drawer on touchend and cancel the synthetic click. iOS Safari
+  // sometimes never sends that click (it holds it back as a possible hover or double tap),
+  // and if it does arrive late it would land on the scrim that just appeared and close the drawer.
+  const openMobileNavOnTouch = (event: TouchEvent<HTMLButtonElement>) => {
+    if (event.changedTouches.length !== 1 || event.touches.length) return;
+    const touch = event.changedTouches[0];
+    const target = event.currentTarget.getBoundingClientRect();
+    if (touch.clientX < target.left || touch.clientX > target.right || touch.clientY < target.top || touch.clientY > target.bottom) return;
+    event.preventDefault();
+    openMobileNav();
+  };
 
   // End the authenticated session on the backend and return to the login screen.
   const logout = async () => {
@@ -143,7 +154,7 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
       {mobileNav && <button className="nav-scrim" onClick={() => setMobileNav(false)} aria-label="Close navigation" />}
 
       <section className="main-pane">
-        <header className="mobile-bar"><button className="icon-button" onClick={openMobileNav} aria-label="Open navigation">☰</button>
+        <header className="mobile-bar"><button className="icon-button" onClick={openMobileNav} onTouchEnd={openMobileNavOnTouch} aria-label="Open navigation">☰</button>
           <span>{selectedSession?.title || "Claude Remoter"}</span></header>
         {error && <div className="global-error"><span>{error}</span><button onClick={() => setError("")}>×</button></div>}
         {selectedSession && config && selectedProject ? (

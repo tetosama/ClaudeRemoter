@@ -18,6 +18,12 @@ function syncViewportGeometry() {
     const top = Math.max(0, viewport?.offsetTop || 0, pageOffset, bodyPan);
     document.documentElement.style.setProperty("--app-height", `${Math.round(height)}px`);
     document.documentElement.style.setProperty("--app-top", `${Math.round(top)}px`);
+    // Only shift the root while iOS pans the page for the keyboard. Leaving a transform on
+    // #root (even translateY(0)) after the keyboard closes can leave iOS Safari hit-testing
+    // a stale layer: taps on the top bar do nothing until a long press forces a redraw.
+    // Dropping the transform entirely makes WebKit rebuild the layer and its touch regions.
+    const root = document.getElementById("root");
+    if (root) root.style.transform = top > 0 ? `translateY(${Math.round(top)}px)` : "";
   });
 }
 
