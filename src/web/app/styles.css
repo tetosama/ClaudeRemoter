@@ -58,7 +58,9 @@
   --d-slow: 380ms;
 
   --sidebar-w: 264px;
-  --app-height: 100vh;
+  /* #root is fixed, so 100% follows the viewport (and the keyboard on iOS); main.tsx
+     overrides it in pixels only on browsers that keep the layout viewport full height. */
+  --app-height: 100%;
   --app-top: 0px;
 }
 
@@ -99,9 +101,6 @@
   --ring: 0 0 0 3px rgba(88, 71, 224, 0.22);
 }
 
-@supports (height: 100dvh) {
-  :root { --app-height: 100dvh; }
-}
 
 /* ------------------------------------------------------------------ glass */
 
@@ -179,7 +178,7 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; height: 100%; }
-#root { width: 100%; min-height: 0; height: var(--app-height); transform-origin: top left; }
+#root { position: fixed; top: 0; left: 0; right: 0; min-height: 0; height: var(--app-height); transform-origin: top left; }
 body {
   overflow: hidden;
   background: var(--bg);

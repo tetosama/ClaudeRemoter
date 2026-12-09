@@ -38,6 +38,7 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const [question, setQuestion] = useState<{ interactionId: string; questions: QuestionDto[] } | null>(null);
   const [permission, setPermission] = useState<{ interactionId: string; toolName: string; input: unknown } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Grow the composer with its text (CSS max-height caps it); iOS Safari has no field-sizing.
   useLayoutEffect(() => {
@@ -118,6 +119,24 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
 
   useEffect(() => { loadMessages().catch((cause) => setError(messageOf(cause))); }, [loadMessages]);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [messages, liveMessages, liveDelta, question, permission]);
+  // Keep the conversation anchored to its bottom while its box changes height. Opening the
+  // keyboard hides the top bar, compacts the composer and then shrinks the whole app to the
+  // visible area; without this the messages would jump at each step instead of staying put.
+  useEffect(() => {
+    const element = transcriptRef.current;
+    if (!element) return;
+    let height = element.clientHeight;
+    let fromBottom = element.scrollHeight - element.scrollTop - height;
+    const remember = () => { fromBottom = element.scrollHeight - element.scrollTop - element.clientHeight; };
+    const observer = new ResizeObserver(() => {
+      if (element.clientHeight === height) return;
+      height = element.clientHeight;
+      element.scrollTo({ top: element.scrollHeight - height - fromBottom, behavior: "instant" });
+    });
+    element.addEventListener("scroll", remember, { passive: true });
+    observer.observe(element);
+    return () => { observer.disconnect(); element.removeEventListener("scroll", remember); };
+  }, []);
 
   // Send the composed message with its attachments and show it optimistically.
   const send = () => {
@@ -179,7 +198,7 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
           <div><p className="eyebrow"><FolderOpen size={12} />{project.name}</p><h2>{session.title}</h2></div>
           <span className={`badge ${stateTone(session.state)}`}><span className={`session-state ${session.state}`} />{stateLabel(session.state)}</span>
         </header>
-        <div className="transcript scroll">
+        <div className="transcript scroll" ref={transcriptRef}>
           <div className="column">
             {hasMore && <button className="load-older btn sm" onClick={() => loadMessages(olderOffset, true)}>Load earlier messages</button>}
             {!allMessages.length && !liveDelta && <div className="conversation-empty"><Logo size={36} /><h3>Start here</h3><p>Runs on this Mac and saves into Claude Code's native session history.</p></div>}

@@ -6,53 +6,60 @@ import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import "./styles.css";
 
-let viewportFrame = 0;
-let viewportSettleTimers: number[] = [];
+let viewportTimer = 0;
+let appliedGeometry = "";
 
-// Apply the current visual viewport height and offset as CSS variables for mobile layouts.
-function syncViewportGeometry() {
-  cancelAnimationFrame(viewportFrame);
-  viewportFrame = requestAnimationFrame(() => {
-    const viewport = window.visualViewport;
-    const height = viewport?.height || window.innerHeight;
-    const pageOffset = viewport ? viewport.pageTop - window.scrollY : 0;
-    const bodyPan = Math.max(0, -document.body.getBoundingClientRect().top - window.scrollY);
-    const top = Math.max(0, viewport?.offsetTop || 0, pageOffset, bodyPan);
-    document.documentElement.style.setProperty("--app-height", `${Math.round(height)}px`);
-    document.documentElement.style.setProperty("--app-top", `${Math.round(top)}px`);
-    // Only shift the root while iOS pans the page for the keyboard. Leaving a transform on
-    // #root (even translateY(0)) after the keyboard closes can leave iOS Safari hit-testing
-    // a stale layer: taps on the top bar do nothing until a long press forces a redraw.
-    // Dropping the transform entirely makes WebKit rebuild the layer and its touch regions.
-    const root = document.getElementById("root");
-    if (root) root.style.transform = top > 0 ? `translateY(${Math.round(top)}px)` : "";
-  });
-}
-
-// Re-sync the viewport variables several times while the keyboard and orientation settle.
-function settleViewportGeometry() {
-  for (const timer of viewportSettleTimers) window.clearTimeout(timer);
-  viewportSettleTimers = [];
-  syncViewportGeometry();
-  for (const delay of [50, 150, 350, 600]) {
-    viewportSettleTimers.push(window.setTimeout(syncViewportGeometry, delay));
+// #root is position: fixed. Current iOS Safari shrinks the layout viewport itself when the
+// keyboard opens, so the fixed root already fills exactly the visible area and rides iOS's own
+// keyboard animation. Reading or writing viewport geometry while that animation runs makes
+// WebKit apply the new layout at its start instead (the page slid away and redrew), so this only
+// runs once the viewport has been quiet for a moment, and only writes when something changed.
+// It steps in solely where the layout viewport stays taller than what is visible, as on
+// browsers that pan the visual viewport over the keyboard instead of resizing.
+function applyViewportGeometry() {
+  const viewport = window.visualViewport;
+  const root = document.getElementById("root");
+  const style = document.documentElement.style;
+  if (!viewport || window.innerHeight - viewport.height < 2) {
+    if (appliedGeometry === "native") return;
+    appliedGeometry = "native";
+    style.removeProperty("--app-height");
+    style.setProperty("--app-top", "0px");
+    if (root) root.style.transform = "";
+    return;
   }
+  const height = Math.round(viewport.height);
+  const pageOffset = viewport.pageTop - window.scrollY;
+  const bodyPan = Math.max(0, -document.body.getBoundingClientRect().top - window.scrollY);
+  const top = Math.round(Math.max(0, viewport.offsetTop, pageOffset, bodyPan));
+  const geometry = `${height}:${top}`;
+  if (appliedGeometry === geometry) return;
+  appliedGeometry = geometry;
+  style.setProperty("--app-height", `${height}px`);
+  style.setProperty("--app-top", `${top}px`);
+  // Only shift the root while the page is panned. Leaving a transform on #root (even
+  // translateY(0)) can leave iOS Safari hit-testing a stale layer, so drop it entirely at 0.
+  if (root) root.style.transform = top > 0 ? `translateY(${top}px)` : "";
 }
 
-syncViewportGeometry();
-window.addEventListener("resize", syncViewportGeometry, { passive: true });
-window.addEventListener("orientationchange", settleViewportGeometry, { passive: true });
-window.visualViewport?.addEventListener("resize", syncViewportGeometry, { passive: true });
-window.visualViewport?.addEventListener("scroll", syncViewportGeometry, { passive: true });
-document.addEventListener("focusin", settleViewportGeometry, { passive: true });
+// Re-check the geometry once viewport changes (keyboard, rotation, toolbars) have settled.
+function scheduleViewportGeometry() {
+  window.clearTimeout(viewportTimer);
+  viewportTimer = window.setTimeout(applyViewportGeometry, 400);
+}
+
+applyViewportGeometry();
+window.addEventListener("resize", scheduleViewportGeometry, { passive: true });
+window.addEventListener("orientationchange", scheduleViewportGeometry, { passive: true });
+window.visualViewport?.addEventListener("resize", scheduleViewportGeometry, { passive: true });
+window.visualViewport?.addEventListener("scroll", scheduleViewportGeometry, { passive: true });
 document.addEventListener("focusout", () => {
   // After the keyboard closes, iOS Safari can leave the document scrolled even though
-  // body overflow is hidden. Taps then hit-test against a shifted page and controls
-  // near the top (the menu button) miss. Scroll back once no text field has focus.
+  // body overflow is hidden, and taps near the top (the menu button) then miss. Once the
+  // keyboard has finished closing and no text field has focus, scroll back to the top.
   window.setTimeout(() => {
     if (!isTextField(document.activeElement) && (window.scrollY || window.scrollX)) window.scrollTo(0, 0);
-    settleViewportGeometry();
-  }, 0);
+  }, 450);
 }, { passive: true });
 
 // Whether an element brings up the on-screen keyboard.
