@@ -101,11 +101,11 @@ export class AgentManager {
       if (!row?.sdk_session_id || row.sdk_session_id !== changedSdkId) continue;
       matched = true;
       if (now <= live.internalWriteUntil) continue;
-      this.emit(sessionId, "external.changed", { message: "The Claude CLI history was updated externally. Refresh to see the changes." });
+      this.emit(sessionId, "external.changed", { scope: "session", message: "The Claude CLI updated this session's history." });
     }
     if (!matched) {
       for (const sessionId of this.sessions.keys()) {
-        this.emit(sessionId, "external.changed", { message: "The Claude CLI added new history. The session list was refreshed." });
+        this.emit(sessionId, "external.changed", { scope: "list", message: "The Claude CLI added new history." });
       }
     }
   }
