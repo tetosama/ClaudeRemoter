@@ -5,6 +5,25 @@ import { ChatPanel } from "@/widgets/chat";
 import { Welcome } from "./Welcome";
 import { api, messageOf } from "@/shared/api/client";
 import { relativeTime } from "@/shared/lib/format";
+import { useTheme, type ThemePref } from "@/shared/lib/theme";
+import { Logo } from "@/shared/ui/Logo";
+import { GlassHighlight } from "@/shared/ui/GlassHighlight";
+import { useGlass } from "@/shared/ui/glass";
+import {
+  CircleAlert, Folder, FolderOpen, FolderPlus, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen,
+  SquarePen, Sun, SunMoon, X, type LucideIcon,
+} from "lucide-react";
+
+const themeOptions: Array<{ value: ThemePref; label: string; icon: LucideIcon }> = [
+  { value: "system", label: "System theme", icon: SunMoon },
+  { value: "light", label: "Light theme", icon: Sun },
+  { value: "dark", label: "Dark theme", icon: Moon },
+];
+
+// Read whether the desktop sidebar was left collapsed.
+function readCollapsed(): boolean {
+  try { return localStorage.getItem("sidebar") === "collapsed"; } catch { return false; }
+}
 import type { AppConfigDto, ProjectDto, SessionDto } from "@shared/protocol";
 
 // Own the workspace state: projects, sessions, selection, polling and the chat pane.
@@ -18,6 +37,14 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
   const [error, setError] = useState("");
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [theme, setTheme] = useTheme();
+  const sidebarGlass = useGlass<HTMLDivElement>("sidebar");
+  const toolbarGlass = useGlass<HTMLElement>("toolbar");
+  const expandGlass = useGlass<HTMLButtonElement>("toolbar");
+  useEffect(() => {
+    try { localStorage.setItem("sidebar", collapsed ? "collapsed" : "open"); } catch { /* private mode */ }
+  }, [collapsed]);
 
   // Reload the project list and keep the current selection when it still exists.
   const refreshProjects = useCallback(async () => {
@@ -117,46 +144,61 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
   };
 
   return (
-    <main className="app-shell">
-      <aside className={`sidebar ${mobileNav ? "mobile-open" : ""}`}>
-        <div className="sidebar-head">
-          <div className="brand-row"><div className="brand-mark small">C</div><span>REMOTER</span></div>
-          <button className="icon-button mobile-only" onClick={() => setMobileNav(false)} aria-label="Close navigation">×</button>
-        </div>
-        <button className="new-session" onClick={createSession} disabled={!projectId}>＋ New session</button>
-        <nav className="project-nav" aria-label="Projects and sessions">
-          <div className="section-label"><span>Projects</span><button onClick={() => setDirectoryOpen(true)} aria-label="Add project">＋</button></div>
-          {projects.map((project) => (
-            <div key={project.id} className="project-group">
-              <button className={`project-button ${project.id === projectId ? "active" : ""}`} onClick={() => selectProject(project.id)}>
-                <span className="folder-icon">⌁</span><span className="project-name">{project.name}</span>
-                <span className="count">{project.sessionCount}</span>
-              </button>
-              {project.id === projectId && <div className="session-list">
-                {sessions.map((session) => (
-                  <button key={session.id} className={`session-row ${session.id === sessionId ? "active" : ""}`}
-                    onClick={() => { setSessionId(session.id); setMobileNav(false); }}>
-                    <span className={`session-state ${session.state}`} />
-                    <span><strong>{session.title}</strong><small>{relativeTime(session.updatedAt)}</small></span>
-                  </button>
-                ))}
-                {!sessions.length && <p className="empty-small">No sessions in this project yet</p>}
-                {sessionsHaveMore && <button className="load-more-sessions" onClick={loadMoreSessions}>Load more sessions</button>}
-              </div>}
+    <main className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}>
+      <div className="glass-backdrop" data-glass-backdrop aria-hidden="true" />
+      <aside className={`sidebar ${mobileNav ? "mobile-open" : ""}`} inert={collapsed && !mobileNav ? true : undefined}>
+        <div className="sidebar-inner glass-surface" ref={sidebarGlass}>
+          <div className="sidebar-head">
+            <div className="brand-row"><Logo size={26} /><span>Claude Remoter</span></div>
+            <button className="btn ghost icon sm mobile-only" onClick={() => setMobileNav(false)} aria-label="Close navigation"><X size={16} /></button>
+            <button className="btn ghost icon sm desktop-only" onClick={() => setCollapsed(true)} aria-label="Collapse sidebar" title="Collapse sidebar"><PanelLeftClose size={16} /></button>
+          </div>
+          <button className="new-session" data-glass-option onClick={createSession} disabled={!projectId}><GlassHighlight /><SquarePen size={16} /><span>New session</span></button>
+          <nav className="project-nav scroll" aria-label="Projects and sessions">
+            <div className="section-label"><span>Projects</span><button className="btn ghost icon sm" onClick={() => setDirectoryOpen(true)} aria-label="Add project" title="Add project"><FolderPlus size={14} /></button></div>
+            {projects.map((project) => (
+              <div key={project.id} className="project-group">
+                <button className={`project-button ${project.id === projectId ? "active" : ""}`} data-glass-option onClick={() => selectProject(project.id)}>
+                  <GlassHighlight />
+                  {project.id === projectId ? <FolderOpen size={16} className="folder-icon" /> : <Folder size={16} className="folder-icon" />}
+                  <span className="project-name">{project.name}</span>
+                  <span className="count">{project.sessionCount}</span>
+                </button>
+                {project.id === projectId && <div className="session-list">
+                  {sessions.map((session) => (
+                    <button key={session.id} className={`session-row ${session.id === sessionId ? "active" : ""}`} data-glass-option title={session.title}
+                      onClick={() => { setSessionId(session.id); setMobileNav(false); }}>
+                      <GlassHighlight />
+                      <span className={`session-state ${session.state}`} />
+                      <span><strong>{session.title}</strong><small>{relativeTime(session.updatedAt)}</small></span>
+                    </button>
+                  ))}
+                  {!sessions.length && <p className="empty-small">No sessions in this project yet</p>}
+                  {sessionsHaveMore && <button className="load-more-sessions" onClick={loadMoreSessions}>Load more sessions</button>}
+                </div>}
+              </div>
+            ))}
+            {!projects.length && <p className="empty-small">Add a project directory to get started.</p>}
+          </nav>
+          <div className="sidebar-footer">
+            <div className="host"><Monitor size={14} /><span className="trim">{config?.localHostname || "Local Mac"}</span></div>
+            <div className="segmented sm" role="radiogroup" aria-label="Theme">
+              {themeOptions.map((option) => <button key={option.value} role="radio" aria-checked={theme === option.value}
+                className={theme === option.value ? "on" : ""} title={option.label} aria-label={option.label}
+                onClick={() => setTheme(option.value)}><option.icon size={14} /></button>)}
             </div>
-          ))}
-          {!projects.length && <p className="empty-small">Add a project directory to get started.</p>}
-        </nav>
-        <div className="sidebar-footer">
-          <button onClick={logout}>Sign out</button><span>{config?.localHostname || "Local Mac"}</span>
+            <button className="btn ghost icon sm" onClick={logout} aria-label="Sign out" title="Sign out"><LogOut size={15} /></button>
+          </div>
         </div>
       </aside>
       {mobileNav && <button className="nav-scrim" onClick={() => setMobileNav(false)} aria-label="Close navigation" />}
 
       <section className="main-pane">
-        <header className="mobile-bar"><button className="icon-button" onClick={openMobileNav} onTouchEnd={openMobileNavOnTouch} aria-label="Open navigation">☰</button>
-          <span>{selectedSession?.title || "Claude Remoter"}</span></header>
-        {error && <div className="global-error"><span>{error}</span><button onClick={() => setError("")}>×</button></div>}
+        <header className="mobile-bar glass-surface" ref={toolbarGlass}><button className="btn ghost icon" onClick={openMobileNav} onTouchEnd={openMobileNavOnTouch} aria-label="Open navigation"><Menu size={18} /></button>
+          <span>{selectedSession?.title || "Claude Remoter"}</span>
+          <button className="btn ghost icon" onClick={createSession} disabled={!projectId} aria-label="New session"><SquarePen size={17} /></button></header>
+        {collapsed && <button className="expand-sidebar btn ghost icon glass-surface" ref={expandGlass} onClick={() => setCollapsed(false)} aria-label="Expand sidebar" title="Expand sidebar"><PanelLeftOpen size={17} /></button>}
+        {error && <div className="global-error"><CircleAlert size={15} /><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss"><X size={14} /></button></div>}
         {selectedSession && config && selectedProject ? (
           <ChatPanel key={selectedSession.id} session={selectedSession} project={selectedProject} config={config}
             onSessionUpdate={updateSession} onRefreshSessions={() => refreshSessions(projectId)}

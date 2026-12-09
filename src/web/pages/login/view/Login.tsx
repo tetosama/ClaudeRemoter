@@ -1,12 +1,18 @@
 // Login page: collects the access password and starts the authenticated session.
 import { useState, type FormEvent } from "react";
+import { ArrowRight, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { api, messageOf } from "@/shared/api/client";
+import { Logo } from "@/shared/ui/Logo";
+import { useGlass } from "@/shared/ui/glass";
 
 // Collect the access password, authenticate against the backend and continue into the workspace.
 export function Login({ onSuccess }: { onSuccess: () => void }) {
   const [password, setPassword] = useState("");
+  const [visible, setVisible] = useState(false);
   const [error, setError] = useState("");
+  const [shake, setShake] = useState(0);
   const [busy, setBusy] = useState(false);
+  const glass = useGlass<HTMLElement>("auth");
   // Post the password to the login endpoint and report success or the error.
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -15,25 +21,33 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
       await api("/api/auth/login", { method: "POST", body: JSON.stringify({ password }) });
       onSuccess();
     } catch (cause) {
-      setError(messageOf(cause));
+      setError(messageOf(cause)); setShake((value) => value + 1); setPassword("");
     } finally { setBusy(false); }
   };
   return (
-    <main className="login-page">
-      <section className="login-card">
-        <div className="brand-row"><div className="brand-mark">C</div><span>CLAUDE REMOTER</span></div>
-        <h1>Your code, <br />still on this Mac.</h1>
-        <p className="login-copy">Connect over your encrypted LAN to continue Claude Code sessions, approve actions and watch live progress.</p>
+    <main className="auth">
+      <div className="auth-backdrop" data-glass-backdrop aria-hidden="true" />
+      <section className="auth-panel glass-surface" aria-label="Sign in" ref={glass}>
+        <div className="auth-brand"><Logo size={34} /><span>Claude Remoter</span></div>
+        <h1>Welcome back</h1>
+        <p className="auth-sub">Continue the Claude Code sessions running on this Mac.</p>
         <form onSubmit={submit}>
-          <label htmlFor="password">Access password</label>
-          <input id="password" autoFocus autoComplete="current-password" type="password" value={password}
-            onChange={(event) => setPassword(event.target.value)} placeholder="Enter the password you set during setup" />
-          {error && <p className="form-error" role="alert">{error}</p>}
-          <button className="primary wide" disabled={busy}>{busy ? "Signing in…" : "Enter workspace"}</button>
+          <div className="field">
+            <label className="label" htmlFor="password">Access password</label>
+            <div className="password-input">
+              <input id="password" className="input" autoFocus autoComplete="current-password" type={visible ? "text" : "password"}
+                value={password} onChange={(event) => setPassword(event.target.value)} placeholder="The password you set during setup" />
+              <button type="button" className="btn ghost icon sm" onClick={() => setVisible((value) => !value)}
+                aria-label={visible ? "Hide password" : "Show password"}>{visible ? <EyeOff size={15} /> : <Eye size={15} />}</button>
+            </div>
+          </div>
+          {error && <p key={shake} className="form-error shake" role="alert">{error}</p>}
+          <button className="btn primary lg auth-submit" disabled={busy || !password} aria-label="Enter workspace">
+            {busy ? <LoaderCircle size={16} className="spin" /> : <>Enter workspace<ArrowRight size={16} /></>}
+          </button>
+          <p className="auth-hint"><span className="dot ok" /> HTTPS · Single user · Local-first</p>
         </form>
-        <p className="secure-note"><span className="status-dot online" /> HTTPS · Single user · Local-first</p>
       </section>
-      <aside className="login-atmosphere"><div className="terminal-ghost">$ claude --resume<br /><span>⟶ session attached</span><br /><span>⟶ waiting for prompt</span></div></aside>
     </main>
   );
 }

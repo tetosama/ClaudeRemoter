@@ -1,5 +1,6 @@
 // Modal dialog for browsing the Mac filesystem and adding a project directory.
 import { useEffect, useState } from "react";
+import { ArrowUp, CircleAlert, Folder, X } from "lucide-react";
 import { api, messageOf } from "@/shared/api/client";
 import type { ProjectDto } from "@shared/protocol";
 
@@ -22,11 +23,12 @@ export function DirectoryPicker({ onClose, onAdded }: { onClose: () => void; onA
     try { onAdded(await api<ProjectDto>("/api/projects", { method: "POST", body: JSON.stringify({ path }) })); }
     catch (cause) { setError(messageOf(cause)); }
   };
-  return <div className="modal-backdrop" role="presentation"><section className="modal" role="dialog" aria-modal="true" aria-label="Select project directory">
-    <header><div><p className="eyebrow">PROJECT DIRECTORY</p><h2>Select project directory</h2></div><button className="icon-button" onClick={onClose}>×</button></header>
-    <div className="path-input"><input value={path} onChange={(event) => setPath(event.target.value)} /><button onClick={() => browse(path)}>Go</button></div>
-    <div className="directory-list">{parent && <button onClick={() => browse(parent)}><span>↰</span><strong>Up one level</strong></button>}
-      {entries.map((entry) => <button key={entry.path} onDoubleClick={() => browse(entry.path)} onClick={() => setPath(entry.path)} className={path === entry.path ? "selected" : ""}><span>⌁</span><strong>{entry.name}</strong><small>Double-click to open</small></button>)}</div>
-    {error && <p className="form-error">{error}</p>}<footer><button className="secondary" onClick={onClose}>Cancel</button><button className="primary" onClick={add}>Use this directory</button></footer>
+  return <div className="modal-backdrop" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal" role="dialog" aria-modal="true" aria-label="Select project directory">
+    <header><div><h2>Select project directory</h2><p>Browse this Mac and pick the folder Claude Code should work in.</p></div><button className="btn ghost icon sm" onClick={onClose} aria-label="Close"><X size={16} /></button></header>
+    <div className="path-input"><input className="input mono" value={path} onChange={(event) => setPath(event.target.value)}
+      onKeyDown={(event) => { if (event.key === "Enter") browse(path); }} /><button className="btn" onClick={() => browse(path)}>Go</button></div>
+    <div className="directory-list">{parent && <button onClick={() => browse(parent)}><span><ArrowUp size={15} /></span><strong>Up one level</strong></button>}
+      {entries.map((entry) => <button key={entry.path} onDoubleClick={() => browse(entry.path)} onClick={() => setPath(entry.path)} className={path === entry.path ? "selected" : ""}><span><Folder size={15} /></span><strong>{entry.name}</strong><small>Double-click to open</small></button>)}</div>
+    {error && <p className="form-error"><CircleAlert size={14} />{error}</p>}<footer><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn primary" onClick={add}>Use this directory</button></footer>
   </section></div>;
 }

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Login } from "@/pages/login";
 import { Workspace } from "@/pages/workspace";
 import { api } from "@/shared/api/client";
+import { Logo } from "@/shared/ui/Logo";
 
 // Decide which screen to show based on the current authentication state.
 export function App() {
@@ -19,5 +20,5 @@ export function App() {
 
 // Show the branded splash screen while the authentication check is pending.
 function Splash() {
-  return <main className="splash"><div className="brand-mark">C</div><p>Connecting to this Mac…</p></main>;
+  return <main className="splash"><Logo size={40} animated /><p>Connecting to this Mac…</p></main>;
 }

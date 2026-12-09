@@ -6,10 +6,20 @@ import { Markdown } from "@/shared/ui/Markdown";
 import { PermissionCard, QuestionCard } from "./InteractionCards";
 import { api, messageOf } from "@/shared/api/client";
 import { stateLabel } from "@/shared/lib/labels";
+import { Logo } from "@/shared/ui/Logo";
+import { useGlass } from "@/shared/ui/glass";
+import {
+  ArrowUp, CircleAlert, FileText, FolderOpen, GitBranch, LoaderCircle, Paperclip, ShieldCheck, Square, X,
+} from "lucide-react";
 import type {
   AppConfigDto, ContentBlockDto, EffortLevel, MessageDto, PermissionMode, ProjectDto,
-  QuestionDto, ServerEvent, SessionDto, UploadDto,
+  QuestionDto, ServerEvent, SessionDto, SessionState, UploadDto,
 } from "@shared/protocol";
+
+// Pick the badge colour for a session state.
+function stateTone(state: SessionState): string {
+  return ({ running: "success", waiting: "warning", error: "danger", interrupted: "", idle: "", draft: "accent" } as Record<SessionState, string>)[state];
+}
 
 // Host the conversation: history, live stream, uploads, interaction cards and the composer.
 export function ChatPanel({ session, project, config, onSessionUpdate, onRefreshSessions, onFork }: {
@@ -23,12 +33,19 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const [uploads, setUploads] = useState<UploadDto[]>([]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
-  const [external, setExternal] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [olderOffset, setOlderOffset] = useState(0);
   const [question, setQuestion] = useState<{ interactionId: string; questions: QuestionDto[] } | null>(null);
   const [permission, setPermission] = useState<{ interactionId: string; toolName: string; input: unknown } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const composerGlass = useGlass<HTMLDivElement>("composer");
+  const buttonGlass = useGlass<HTMLButtonElement>("button");
+  const panelGlass = useGlass<HTMLDivElement>("panel");
+  // Whether a turn is streaming in this panel; external reloads wait for it to finish.
+  const turnLiveRef = useRef(false);
+  const historyTimerRef = useRef<number | undefined>(undefined);
+  const listTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => { window.clearTimeout(historyTimerRef.current); window.clearTimeout(listTimerRef.current); }, []);
 
   // Fetch a page of history, replacing or prepending it depending on the direction.
   const loadMessages = useCallback(async (offset = 0, prepend = false) => {
@@ -67,10 +84,17 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
         setPermission((current) => current?.interactionId === id ? null : current);
         break;
       }
-      case "external.changed":
-        setExternal(true);
-        onRefreshSessions();
+      case "external.changed": {
+        // The CLI writes transcripts line by line, so coalesce bursts of changes into one reload.
+        window.clearTimeout(listTimerRef.current);
+        listTimerRef.current = window.setTimeout(onRefreshSessions, 500);
+        if ((event.payload as { scope?: string }).scope !== "session") break;
+        window.clearTimeout(historyTimerRef.current);
+        historyTimerRef.current = window.setTimeout(() => {
+          if (!turnLiveRef.current) loadMessages().catch((cause) => setError(messageOf(cause)));
+        }, 400);
         break;
+      }
       case "command.error": setError(String((event.payload as { message?: string }).message || "Operation failed")); break;
       case "turn.failed":
         setQuestion(null); setPermission(null);
@@ -130,84 +154,92 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const allMessages = [...messages, ...liveMessages];
   // The last turn stays unfolded while Claude is still working on it; finished turns fold their work.
   const turnActive = session.state === "running" || session.state === "waiting" || liveMessages.length > 0;
+  turnLiveRef.current = turnActive || liveDelta.length > 0;
   const transcript = buildTranscript(allMessages, turnActive);
   const renderMessage = (message: MessageDto, key: string) => <MessageView key={key} message={message}
     onFork={message.id.startsWith("optimistic-") ? undefined : () => forkAt(message.id)} />;
+  const working = session.state === "running" || session.state === "waiting";
   return (
     <div className="chat-layout" data-session-id={session.id}>
       <section className="chat-column">
         <header className="chat-header">
-          <div><p className="eyebrow">{project.name}</p><h2>{session.title}</h2></div>
+          <div><p className="eyebrow"><FolderOpen size={12} />{project.name}</p><h2>{session.title}</h2></div>
+          <span className={`badge ${stateTone(session.state)}`}><span className={`session-state ${session.state}`} />{stateLabel(session.state)}</span>
         </header>
-        {external && <div className="external-banner">History changed externally.<button onClick={() => {
-          loadMessages(); onRefreshSessions(); setExternal(false);
-        }}>Refresh</button></div>}
-        <div className="transcript">
-          {hasMore && <button className="load-older" onClick={() => loadMessages(olderOffset, true)}>Load earlier messages</button>}
-          {!allMessages.length && !liveDelta && <div className="conversation-empty"><span>⌘</span><h3>Start here</h3><p>Runs on this Mac and saves into Claude Code's native session history.</p></div>}
-          {transcript.map((item) => item.kind === "message" ? renderMessage(item.message, item.key) :
-            <ProcessView key={item.key} stats={item.stats}>{item.messages.map((message, index) => renderMessage(message, `${message.id}-${index}`))}</ProcessView>)}
-          {liveDelta && <div className="message assistant streaming"><div className="avatar">C</div><div className="message-body"><Markdown text={liveDelta} /><span className="typing-caret" /></div></div>}
-          {question && <QuestionCard value={question} onSubmit={(answers) => {
-            try { live.send({ type: "answer", interactionId: question.interactionId, answers }); }
-            catch (cause) { setError(messageOf(cause)); }
-          }} />}
-          {permission && <PermissionCard value={permission} onDecision={(decision, message) => {
-            try { live.send({ type: "permission", interactionId: permission.interactionId, decision, message }); }
-            catch (cause) { setError(messageOf(cause)); }
-          }} />}
-          <div ref={endRef} />
+        <div className="transcript scroll">
+          <div className="column">
+            {hasMore && <button className="load-older btn sm" onClick={() => loadMessages(olderOffset, true)}>Load earlier messages</button>}
+            {!allMessages.length && !liveDelta && <div className="conversation-empty"><Logo size={36} /><h3>Start here</h3><p>Runs on this Mac and saves into Claude Code's native session history.</p></div>}
+            {transcript.map((item) => item.kind === "message" ? renderMessage(item.message, item.key) :
+              <ProcessView key={item.key} stats={item.stats}>{item.messages.map((message, index) => renderMessage(message, `${message.id}-${index}`))}</ProcessView>)}
+            {liveDelta && <div className="message assistant streaming"><div className="avatar"><Logo size={24} /></div><div className="message-body"><Markdown text={liveDelta} streaming /></div></div>}
+            {working && !liveDelta && !question && !permission && <div className="message assistant waiting-row"><div className="avatar"><Logo size={24} /></div><div className="waiting"><i /><i /><i /></div></div>}
+            {question && <QuestionCard value={question} onSubmit={(answers) => {
+              try { live.send({ type: "answer", interactionId: question.interactionId, answers }); }
+              catch (cause) { setError(messageOf(cause)); }
+            }} />}
+            {permission && <PermissionCard value={permission} onDecision={(decision, message) => {
+              try { live.send({ type: "permission", interactionId: permission.interactionId, decision, message }); }
+              catch (cause) { setError(messageOf(cause)); }
+            }} />}
+            <div ref={endRef} />
+          </div>
         </div>
         <div className="composer-wrap">
-          {error && <div className="inline-error">{error}<button onClick={() => setError("")}>×</button></div>}
-          {uploads.length > 0 && <div className="upload-chips">{uploads.map((upload) => <div className="upload-chip" key={upload.id}>
-            <a href={upload.url} target="_blank" rel="noreferrer" title={`Preview ${upload.name}`}>
-              {upload.isImage ? <img src={upload.url} alt="" /> : <span className="file-glyph">▤</span>}
-              <span className="upload-name">{upload.name}</span>
-            </a>
-            <button aria-label={`Remove ${upload.name}`} onClick={() => setUploads((items) => items.filter((item) => item.id !== upload.id))}>×</button>
-          </div>)}</div>}
-          <div className="composer">
-            <textarea aria-label="Message to Claude" value={text} onChange={(event) => setText(event.target.value)}
-              onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send(); } }}
-              placeholder={session.state === "running" || session.state === "waiting" ? "Claude is working…" : "Type a message. Shift + Enter for a new line"} />
-            <div className="composer-actions">
-              <label className="attach-button" title="Upload images or files">＋<input type="file" multiple onChange={(event) => {
-                void uploadFiles(event.target.files); event.currentTarget.value = "";
-              }} /></label>
-              <span>{uploading ? "Uploading…" : `${text.length.toLocaleString()} characters`}</span>
-              <div className="composer-session-controls">
-                <select className="composer-model" aria-label="Model" title="Model"
-                  value={session.model} onChange={(event) => live.send({ type: "set_model", model: event.target.value })}>
-                  {config.models.map((model) => <option key={model}>{model}</option>)}
-                </select>
-                <select className="composer-mode" aria-label="Mode" title="Mode"
-                  value={session.permissionMode} onChange={(event) => changeMode(event.target.value as PermissionMode)}>
-                  {config.modes.map((mode) => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
-                </select>
-                <select className="composer-effort" aria-label="Effort" title="Effort level"
-                  value={session.effortLevel} onChange={(event) => live.send({ type: "set_effort", effort: event.target.value as EffortLevel })}>
-                  {config.efforts.map((effort) => <option key={effort.value} value={effort.value}>{effort.label}</option>)}
-                </select>
+          <div className="column">
+            {error && <div className="inline-error"><CircleAlert size={15} /><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss"><X size={14} /></button></div>}
+            <div className="composer glass-surface" ref={composerGlass}>
+              {uploads.length > 0 && <div className="upload-chips">{uploads.map((upload) => <div className={`upload-chip ${upload.isImage ? "image" : ""}`} key={upload.id}>
+                <a href={upload.url} target="_blank" rel="noreferrer" title={`Preview ${upload.name}`}>
+                  {upload.isImage ? <img src={upload.url} alt="" /> : <span className="file-glyph"><FileText size={15} /></span>}
+                  <span className="upload-name">{upload.name}</span>
+                </a>
+                <button aria-label={`Remove ${upload.name}`} onClick={() => setUploads((items) => items.filter((item) => item.id !== upload.id))}><X size={12} /></button>
+              </div>)}</div>}
+              <textarea aria-label="Message to Claude" value={text} onChange={(event) => setText(event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); } }}
+                placeholder={working ? "Claude is working…" : "Message Claude. Shift + Enter for a new line"} />
+              <div className="composer-actions">
+                <label className="attach-button tool-btn" title="Upload images or files">{uploading ? <LoaderCircle size={17} className="spin" /> : <Paperclip size={17} />}<input type="file" multiple onChange={(event) => {
+                  void uploadFiles(event.target.files); event.currentTarget.value = "";
+                }} /></label>
+                <div className="composer-session-controls">
+                  <select className="composer-model" aria-label="Model" title="Model"
+                    value={session.model} onChange={(event) => live.send({ type: "set_model", model: event.target.value })}>
+                    {config.models.map((model) => <option key={model}>{model}</option>)}
+                  </select>
+                  <select className="composer-mode" aria-label="Mode" title="Mode"
+                    value={session.permissionMode} onChange={(event) => changeMode(event.target.value as PermissionMode)}>
+                    {config.modes.map((mode) => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
+                  </select>
+                  <select className="composer-effort" aria-label="Effort" title="Effort level"
+                    value={session.effortLevel} onChange={(event) => live.send({ type: "set_effort", effort: event.target.value as EffortLevel })}>
+                    {config.efforts.map((effort) => <option key={effort.value} value={effort.value}>{effort.label}</option>)}
+                  </select>
+                </div>
+                <span className="spacer" />
                 <span className={`connection ${live.status}`} title={`Live connection: ${live.status}`} />
+                {working ?
+                  <button key="stop" className="send-button stop-button glass-surface" ref={buttonGlass} onClick={() => live.send({ type: "interrupt" })} aria-label="Stop" title="Stop"><span className="ring" /><Square size={12} fill="currentColor" /></button> :
+                  <button key="send" className="send-button glass-surface" ref={buttonGlass} onClick={send} disabled={live.status !== "open" || (!text.trim() && !uploads.length)} aria-label="Send" title="Send"><ArrowUp size={17} strokeWidth={2.4} /></button>}
               </div>
-              {session.state === "running" || session.state === "waiting" ?
-                <button className="stop-button" onClick={() => live.send({ type: "interrupt" })}>■ Stop</button> :
-                <button className="send-button" onClick={send} disabled={live.status !== "open" || (!text.trim() && !uploads.length)}>Send ↑</button>}
             </div>
+            <p className="disclaimer">Runs on this Mac · Tool calls and files stay local</p>
           </div>
         </div>
       </section>
       <aside className="detail-panel">
-        <div className="detail-section"><p className="section-label">SESSION</p><dl>
-          <dt>Status</dt><dd><span className={`session-state ${session.state}`} />{stateLabel(session.state)}</dd>
-          <dt>Branch</dt><dd>{session.gitBranch || "—"}</dd><dt>Model</dt><dd className="mono trim">{session.model}</dd>
-          <dt>Mode</dt><dd>{config.modes.find((mode) => mode.value === session.permissionMode)?.label}</dd>
-          <dt>Effort</dt><dd>{config.efforts.find((effort) => effort.value === session.effortLevel)?.label}</dd>
-        </dl></div>
-        <div className="detail-section"><p className="section-label">WORKSPACE</p><p className="path-card">{project.path}</p></div>
-        {session.parentSessionId && <div className="detail-section"><p className="section-label">FORK</p><p className="muted">Forked from message <span className="mono">{session.parentMessageId?.slice(0, 8)}</span></p></div>}
-        <div className="detail-tip"><strong>Runs locally</strong><p>Tool calls, project files and credentials stay on this Mac.</p></div>
+        <div className="detail-card glass-surface" ref={panelGlass}>
+          <div className="detail-section"><p className="section-label">Session</p><dl>
+            <dt>Status</dt><dd><span className={`session-state ${session.state}`} />{stateLabel(session.state)}</dd>
+            <dt>Branch</dt><dd className="trim"><GitBranch size={12} />{session.gitBranch || "—"}</dd><dt>Model</dt><dd className="mono trim">{session.model}</dd>
+            <dt>Mode</dt><dd>{config.modes.find((mode) => mode.value === session.permissionMode)?.label}</dd>
+            <dt>Effort</dt><dd>{config.efforts.find((effort) => effort.value === session.effortLevel)?.label}</dd>
+          </dl></div>
+          <div className="detail-section"><p className="section-label">Workspace</p><p className="path-card">{project.path}</p></div>
+          {session.parentSessionId && <div className="detail-section"><p className="section-label">Fork</p><p className="muted">Forked from message <span className="mono">{session.parentMessageId?.slice(0, 8)}</span></p></div>}
+          <div className="detail-tip"><ShieldCheck size={16} /><div><strong>Runs locally</strong><p>Tool calls, project files and credentials stay on this Mac.</p></div></div>
+        </div>
       </aside>
     </div>
   );

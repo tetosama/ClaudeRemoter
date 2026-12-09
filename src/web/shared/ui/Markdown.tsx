@@ -1,4 +1,5 @@
 // Renders assistant markdown text with GitHub-flavored syntax and LaTeX math support.
+import { isValidElement, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import type { Nodes } from "mdast";
 import "katex/dist/katex.min.css";
 import ReactMarkdown from "react-markdown";
@@ -27,13 +28,45 @@ function remarkInlineDisplayMath() {
   };
 }
 
-// Render the given markdown inside the shared styling wrapper.
-export function Markdown({ text }: { text: string }) {
+// Collect the plain text of a rendered code element so it can be copied.
+function textOf(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (isValidElement(node)) return textOf((node as ReactElement<{ children?: ReactNode }>).props.children);
+  return "";
+}
+
+// Fenced code: a header with the language and a copy button above the scrolling block.
+function CodeBlock({ children, ...props }: ComponentProps<"pre">) {
+  const [copied, setCopied] = useState(false);
+  const code = isValidElement(children) ? children as ReactElement<{ className?: string; children?: ReactNode }> : null;
+  const language = /language-([\w+-]+)/.exec(code?.props.className || "")?.[1] || "text";
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(textOf(children).replace(/\n$/, ""));
+      setCopied(true); window.setTimeout(() => setCopied(false), 1400);
+    } catch { /* clipboard blocked */ }
+  };
+  return <div className="code-block">
+    <div className="code-head"><span>{language}</span><button type="button" className={`code-copy ${copied ? "done" : ""}`} onClick={copy}>{copied ? "Copied" : "Copy"}</button></div>
+    <pre {...props}>{children}</pre>
+  </div>;
+}
+
+const components = {
+  pre: CodeBlock,
+  table: (props: ComponentProps<"table">) => <div className="table-wrap"><table {...props} /></div>,
+  a: (props: ComponentProps<"a">) => <a {...props} target="_blank" rel="noreferrer" />,
+};
+
+// Render the given markdown inside the shared styling wrapper; `streaming` adds the live caret.
+export function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
   return (
-    <div className="markdown">
+    <div className={`markdown ${streaming ? "streaming" : ""}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath, remarkInlineDisplayMath]}
         rehypePlugins={[[rehypeKatex, { throwOnError: false }]]}
+        components={components}
       >
         {text}
       </ReactMarkdown>

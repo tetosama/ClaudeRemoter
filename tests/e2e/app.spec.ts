@@ -7,7 +7,7 @@ async function login(page: import("@playwright/test").Page) {
   if ((page.viewportSize()?.width ?? 1024) < 760) {
     await expect(page.getByRole("button", { name: "Open navigation" })).toBeVisible();
   } else {
-    await expect(page.getByText("REMOTER", { exact: true })).toBeVisible();
+    await expect(page.locator(".sidebar").getByText("Claude Remoter", { exact: true })).toBeVisible();
   }
 }
 
