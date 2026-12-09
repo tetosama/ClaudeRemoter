@@ -1,6 +1,6 @@
 // Chat panel: transcript, live streaming, uploads, interaction cards and the message composer.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MessageView } from "@/entities/message";
+import { MessageView, ProcessView, buildTranscript } from "@/entities/message";
 import { useLiveSession } from "@/features/live-session";
 import { Markdown } from "@/shared/ui/Markdown";
 import { PermissionCard, QuestionCard } from "./InteractionCards";
@@ -128,6 +128,11 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   };
 
   const allMessages = [...messages, ...liveMessages];
+  // The last turn stays unfolded while Claude is still working on it; finished turns fold their work.
+  const turnActive = session.state === "running" || session.state === "waiting" || liveMessages.length > 0;
+  const transcript = buildTranscript(allMessages, turnActive);
+  const renderMessage = (message: MessageDto, key: string) => <MessageView key={key} message={message}
+    onFork={message.id.startsWith("optimistic-") ? undefined : () => forkAt(message.id)} />;
   return (
     <div className="chat-layout" data-session-id={session.id}>
       <section className="chat-column">
@@ -140,7 +145,8 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
         <div className="transcript">
           {hasMore && <button className="load-older" onClick={() => loadMessages(olderOffset, true)}>Load earlier messages</button>}
           {!allMessages.length && !liveDelta && <div className="conversation-empty"><span>⌘</span><h3>Start here</h3><p>Runs on this Mac and saves into Claude Code's native session history.</p></div>}
-          {allMessages.map((message) => <MessageView key={message.id} message={message} onFork={message.id.startsWith("optimistic-") ? undefined : () => forkAt(message.id)} />)}
+          {transcript.map((item) => item.kind === "message" ? renderMessage(item.message, item.key) :
+            <ProcessView key={item.key} stats={item.stats}>{item.messages.map((message, index) => renderMessage(message, `${message.id}-${index}`))}</ProcessView>)}
           {liveDelta && <div className="message assistant streaming"><div className="avatar">C</div><div className="message-body"><Markdown text={liveDelta} /><span className="typing-caret" /></div></div>}
           {question && <QuestionCard value={question} onSubmit={(answers) => {
             try { live.send({ type: "answer", interactionId: question.interactionId, answers }); }

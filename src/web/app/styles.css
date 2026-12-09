@@ -147,6 +147,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .tool-card.result summary span { color: var(--green); }
 .tool-card.failed summary span { color: var(--danger); }
 .thinking pre, .tool-card pre, .permission-card pre { white-space: pre-wrap; word-break: break-word; overflow: auto; max-height: 320px; margin: 0; padding: 12px; border-top: 1px solid var(--line); color: #9fa699; background: #0c0e0c; font: 11px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.turn-process { max-width: 920px; margin: -8px auto 18px; padding-left: 43px; }
+.turn-process > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 7px; padding: 4px 9px 4px 7px; border: 1px solid var(--line); border-radius: 999px; color: #969d90; font-size: 11px; background: #101310; }
+.turn-process > summary::-webkit-details-marker { display: none; }
+.turn-process > summary:hover { color: #c3c9bc; }
+.turn-process > summary em { font-style: normal; color: var(--faint); }
+.turn-process-chevron { display: inline-block; transition: transform .15s; }
+.turn-process[open] > summary .turn-process-chevron { transform: rotate(90deg); }
+.turn-process-body { margin-top: 14px; padding-left: 12px; border-left: 1px solid var(--line); }
+.turn-process-body .message { margin-bottom: 10px; }
+.turn-process-body .message.user { padding: 0; background: none; border: 0; }
+.turn-process-body .tool-card, .turn-process-body .thinking { margin: 4px 0; }
 .fork-button { opacity: 0; border: 0; background: transparent; color: #858d80; padding: 5px 0; cursor: pointer; font-size: 10px; transition: opacity .15s; }
 .message:hover .fork-button, .fork-button:focus-visible { opacity: 1; }
 .typing-caret { display: inline-block; width: 5px; height: 14px; background: var(--accent); animation: pulse .7s infinite alternate; vertical-align: -2px; }
@@ -265,6 +276,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .composer-session-controls .connection { flex: 0 0 7px; margin-left: 0; }
   .send-button, .stop-button { padding: 0 9px; }
   .fork-button { opacity: .72; }
+  .turn-process { padding-left: 32px; margin-top: -6px; }
   .global-error { width: calc(100% - 20px); top: 54px; }
 }
 
