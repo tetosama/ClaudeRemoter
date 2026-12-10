@@ -5,6 +5,9 @@ import type { EffortLevel, PermissionMode, SessionDto, SessionState, UploadDto }
 
 type Sqlite = InstanceType<typeof Database>;
 
+// Title of a session that has not been named yet (by its first message or by the user).
+export const DRAFT_TITLE = "New session";
+
 export interface SessionRecord {
   id: string;
   sdk_session_id: string | null;
@@ -20,6 +23,7 @@ export interface SessionRecord {
   parent_message_id: string | null;
   created_at: number;
   updated_at: number;
+  archived_at: number | null;
 }
 
 export interface UploadRecord {
@@ -84,6 +88,11 @@ export class AppDatabase {
       this.raw.exec("ALTER TABLE sessions ADD COLUMN effort_level TEXT NOT NULL DEFAULT 'default'");
     }
     this.resolveLegacyProjectReferences();
+    // After the legacy rebuild above, which recreates the table without this column.
+    const columnsNow = this.raw.pragma("table_info(sessions)") as Array<{ name: string }>;
+    if (!columnsNow.some((column) => column.name === "archived_at")) {
+      this.raw.exec("ALTER TABLE sessions ADD COLUMN archived_at INTEGER");
+    }
     this.raw.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_project_sdk
         ON sessions(project_id, sdk_session_id) WHERE sdk_session_id IS NOT NULL;
@@ -136,7 +145,7 @@ export class AppDatabase {
 
   // Aggregate session counts and latest activity per referenced project path.
   sessionStatsByProject(): Map<string, { count: number; lastUpdatedAt: number }> {
-    const rows = this.raw.prepare("SELECT project_id, COUNT(*) AS count, MAX(updated_at) AS last FROM sessions GROUP BY project_id")
+    const rows = this.raw.prepare("SELECT project_id, COUNT(*) AS count, MAX(updated_at) AS last FROM sessions WHERE archived_at IS NULL GROUP BY project_id")
       .all() as Array<{ project_id: string; count: number; last: number }>;
     return new Map(rows.map((row) => [row.project_id, { count: Number(row.count), lastUpdatedAt: Number(row.last) }]));
   }
@@ -145,9 +154,9 @@ export class AppDatabase {
   createDraftSession(projectId: string, model: string, permissionMode: PermissionMode, effortLevel: EffortLevel = "default"): SessionRecord {
     const now = Date.now();
     const row: SessionRecord = {
-      id: randomUUID(), sdk_session_id: null, project_id: projectId, title: "New session", summary: "",
+      id: randomUUID(), sdk_session_id: null, project_id: projectId, title: DRAFT_TITLE, summary: "",
       model, permission_mode: permissionMode, effort_level: effortLevel, state: "draft", git_branch: null,
-      parent_session_id: null, parent_message_id: null, created_at: now, updated_at: now,
+      parent_session_id: null, parent_message_id: null, created_at: now, updated_at: now, archived_at: null,
     };
     this.insertSession(row);
     return row;
@@ -173,7 +182,7 @@ export class AppDatabase {
       permission_mode: input.permissionMode || "default", effort_level: input.effortLevel || "default",
       state: "idle", git_branch: input.gitBranch || null,
       parent_session_id: null, parent_message_id: null, created_at: input.createdAt || input.updatedAt || now,
-      updated_at: input.updatedAt || now,
+      updated_at: input.updatedAt || now, archived_at: null,
     };
     this.insertSession(row);
     return row;
@@ -190,7 +199,7 @@ export class AppDatabase {
       title: input.title, summary: "", model: input.model, permission_mode: input.permissionMode,
       effort_level: input.effortLevel,
       state: "idle", git_branch: null, parent_session_id: input.parentSessionId,
-      parent_message_id: input.parentMessageId, created_at: now, updated_at: now,
+      parent_message_id: input.parentMessageId, created_at: now, updated_at: now, archived_at: null,
     };
     this.insertSession(row);
     return row;
@@ -218,11 +227,23 @@ export class AppDatabase {
       .get(projectId, sdkSessionId) as SessionRecord | undefined;
   }
 
-  // List a project's sessions as DTOs, newest first, with paging.
-  listSessions(projectId: string, limit: number, offset: number): SessionDto[] {
-    const rows = this.raw.prepare("SELECT * FROM sessions WHERE project_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?")
+  // List a project's active (or, with `archived`, archived) sessions as DTOs, newest first, with paging.
+  listSessions(projectId: string, limit: number, offset: number, archived = false): SessionDto[] {
+    const filter = archived ? "archived_at IS NOT NULL" : "archived_at IS NULL";
+    const rows = this.raw.prepare(`SELECT * FROM sessions WHERE project_id = ? AND ${filter} ORDER BY updated_at DESC LIMIT ? OFFSET ?`)
       .all(projectId, limit, offset) as SessionRecord[];
     return rows.map(sessionDto);
+  }
+
+  // Hide a session from the main list, or bring it back.
+  setArchived(id: string, archived: boolean): SessionRecord {
+    this.raw.prepare("UPDATE sessions SET archived_at = ? WHERE id = ?").run(archived ? Date.now() : null, id);
+    return this.getSession(id)!;
+  }
+
+  // Remove a session row; its upload records go with it (ON DELETE CASCADE).
+  deleteSession(id: string): void {
+    this.raw.prepare("DELETE FROM sessions WHERE id = ?").run(id);
   }
 
   // Apply the given column changes to a session and return the refreshed row.
@@ -273,6 +294,7 @@ export function sessionDto(row: SessionRecord): SessionDto {
     effortLevel: row.effort_level,
     state: row.state, gitBranch: row.git_branch, parentSessionId: row.parent_session_id,
     parentMessageId: row.parent_message_id, createdAt: row.created_at, updatedAt: row.updated_at,
+    archivedAt: row.archived_at ?? null,
   };
 }
 

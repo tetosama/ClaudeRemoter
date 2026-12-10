@@ -27,6 +27,34 @@ describe("AppDatabase", () => {
     db.close();
   });
 
+  it("archives sessions out of the main list and deletes them with their uploads", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "remoter-db-archive-"));
+    const db = new AppDatabase(join(dir, "test.sqlite3"));
+    const projectPath = "/tmp/project";
+    const keep = db.createDraftSession(projectPath, "model", "default");
+    const other = db.createDraftSession(projectPath, "model", "default");
+    expect(db.getSession(keep.id)?.archived_at).toBeNull();
+
+    const archived = db.setArchived(other.id, true);
+    expect(archived.archived_at).toEqual(expect.any(Number));
+    expect(db.listSessions(projectPath, 10, 0).map((session) => session.id)).toEqual([keep.id]);
+    expect(db.listSessions(projectPath, 10, 0, true).map((session) => session.id)).toEqual([other.id]);
+    expect(db.sessionStatsByProject().get(projectPath)?.count).toBe(1);
+    // Re-importing from Claude history must not bring an archived session back.
+    db.updateSession(other.id, { sdkSessionId: "sdk-archived" });
+    db.importSession({ sdkSessionId: "sdk-archived", projectId: projectPath, model: "model", summary: "again" });
+    expect(db.getSession(other.id)?.archived_at).toEqual(expect.any(Number));
+
+    expect(db.setArchived(other.id, false).archived_at).toBeNull();
+    expect(db.listSessions(projectPath, 10, 0)).toHaveLength(2);
+
+    db.addUpload({ session_id: other.id, display_name: "a.txt", storage_path: join(dir, "a.txt"), mime: "text/plain", size: 1, sha256: "x" });
+    db.deleteSession(other.id);
+    expect(db.getSession(other.id)).toBeUndefined();
+    expect(db.raw.prepare("SELECT COUNT(*) AS n FROM uploads").get()).toEqual({ n: 0 });
+    db.close();
+  });
+
   it("rewrites legacy project-id references as paths and drops the projects table", async () => {
     const dir = await mkdtemp(join(tmpdir(), "remoter-db-projects-"));
     const path = join(dir, "test.sqlite3");

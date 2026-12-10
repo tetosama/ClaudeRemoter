@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import type { WebSocket } from "ws";
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { query, renameSession } from "@anthropic-ai/claude-agent-sdk";
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
   ClientCommand,
@@ -16,7 +16,7 @@ import type {
 import type { RuntimeConfig } from "../infra/config.js";
 import { redactSecrets } from "../infra/config.js";
 import type { AppDatabase, SessionRecord, UploadRecord } from "../data/db.js";
-import { sessionDto } from "../data/db.js";
+import { DRAFT_TITLE, sessionDto } from "../data/db.js";
 import { IMAGE_MIMES, MAX_TURN_UPLOAD_BYTES } from "../data/uploads.js";
 import { normalizeTranscriptMessage, sdkSessionId, streamDeltaFromSdkMessage } from "./messages.js";
 
@@ -110,6 +110,25 @@ export class AgentManager {
     }
   }
 
+  // Whether a turn is running in the session (it cannot be deleted meanwhile).
+  isRunning(sessionId: string): boolean {
+    return this.sessions.get(sessionId)?.running ?? false;
+  }
+
+  // Note that the app itself is about to write the session's transcript (a rename), so the
+  // file watcher does not report it to clients as a change made by the Claude CLI.
+  noteInternalWrite(sessionId: string): void {
+    this.live(sessionId).internalWriteUntil = Date.now() + 3_000;
+  }
+
+  // Drop the in-memory state of a deleted session and close its sockets.
+  forget(sessionId: string): void {
+    const live = this.sessions.get(sessionId);
+    if (!live) return;
+    for (const socket of live.sockets) socket.close();
+    this.sessions.delete(sessionId);
+  }
+
   // Interrupt every running session, used when the server shuts down.
   async shutdown(): Promise<void> {
     await Promise.all([...this.sessions.keys()].map((id) => this.interrupt(id)));
@@ -128,12 +147,15 @@ export class AgentManager {
     if (totalBytes > MAX_TURN_UPLOAD_BYTES) throw new Error("Attachments for this turn exceed 100 MiB in total");
     if (!text.trim() && uploads.length === 0) throw new Error("Message cannot be empty");
 
+    // A draft the user already renamed keeps that name; it is written to the transcript after
+    // this first turn, otherwise the next history import would replace it with the first prompt.
+    const keptTitle = row.state === "draft" && row.title !== DRAFT_TITLE ? row.title : null;
     live.interrupted = false;
     live.running = true;
     this.runningCount += 1;
     this.db.updateSession(sessionId, {
       state: "running",
-      title: row.state === "draft" && text.trim() ? summarizeTitle(text) : row.title,
+      title: row.state === "draft" && text.trim() && !keptTitle ? summarizeTitle(text) : row.title,
       updatedAt: Date.now(),
     });
     this.emit(sessionId, "turn.started", { text, uploadIds });
@@ -200,6 +222,11 @@ export class AgentManager {
       live.query = null;
       live.running = false;
       this.runningCount = Math.max(0, this.runningCount - 1);
+      const sdkId = this.db.getSession(sessionId)?.sdk_session_id;
+      if (keptTitle && sdkId) {
+        live.internalWriteUntil = Date.now() + 3_000;
+        await renameSession(sdkId, keptTitle, { dir: row.project_id }).catch(() => undefined);
+      }
       this.emit(sessionId, "session.metadata", sessionDto(this.db.getSession(sessionId)!));
     }
   }

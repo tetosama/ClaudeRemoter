@@ -1,16 +1,16 @@
 // Workspace shell: project and session navigation, session creation and the chat pane.
-import { useCallback, useEffect, useState, type TouchEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type TouchEvent } from "react";
 import { DirectoryPicker } from "@/features/directory-picker";
 import { ChatPanel } from "@/widgets/chat";
 import { Welcome } from "./Welcome";
+import { SessionRow, type SessionActions } from "./SessionRow";
 import { api, messageOf } from "@/shared/api/client";
-import { relativeTime } from "@/shared/lib/format";
 import { useTheme, type ThemePref } from "@/shared/lib/theme";
 import { Logo } from "@/shared/ui/Logo";
 import { GlassHighlight } from "@/shared/ui/GlassHighlight";
 import { useGlass } from "@/shared/ui/glass";
 import {
-  CircleAlert, Folder, FolderOpen, FolderPlus, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen,
+  Archive, ChevronRight, CircleAlert, Folder, FolderOpen, FolderPlus, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen,
   SquarePen, Sun, SunMoon, X, type LucideIcon,
 } from "lucide-react";
 
@@ -34,6 +34,12 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
   const [sessions, setSessions] = useState<SessionDto[]>([]);
   const [sessionsHaveMore, setSessionsHaveMore] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  // Archived sessions of the selected project, loaded when that section is opened.
+  const [archived, setArchived] = useState<SessionDto[] | null>(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  // Read by the list refresh, so an open archived session is not swapped for the newest one.
+  const archivedRef = useRef<SessionDto[] | null>(null);
+  archivedRef.current = archived;
   const [error, setError] = useState("");
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
@@ -62,7 +68,8 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
     setProjects((current) => current.map((project) => project.id === targetProject
       ? { ...project, sessionCount: values.length < 60 ? values.length : Math.max(project.sessionCount, values.length) }
       : project));
-    setSessionId((current) => current && values.some((session) => session.id === current) ? current : values[0]?.id || null);
+    setSessionId((current) => current && [...values, ...archivedRef.current || []].some((session) => session.id === current)
+      ? current : values[0]?.id || null);
   }, [projectId]);
 
   // Append the next page of sessions, skipping duplicates, when more exist.
@@ -91,7 +98,7 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
   }, [projectId, refreshSessions]);
 
   const selectedProject = projects.find((project) => project.id === projectId) || null;
-  const selectedSession = sessions.find((session) => session.id === sessionId) || null;
+  const selectedSession = sessions.find((session) => session.id === sessionId) || archived?.find((session) => session.id === sessionId) || null;
 
   // Create a session in the selected project with the default model settings.
   const createSession = async () => {
@@ -114,10 +121,70 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
   // Replace one session in the list with its updated version.
   const updateSession = (value: SessionDto) => {
     setSessions((current) => current.map((session) => session.id === value.id ? value : session));
+    setArchived((current) => current && current.map((session) => session.id === value.id ? value : session));
   };
 
   // Switch the selected project and clear the previous session selection.
-  const selectProject = (id: string) => { setProjectId(id); setSessionId(null); };
+  const selectProject = (id: string) => { setProjectId(id); setSessionId(null); setArchived(null); setArchivedOpen(false); };
+
+  // Load the selected project's archived sessions.
+  const loadArchived = useCallback(async () => {
+    if (!projectId) return;
+    setArchived(await api<SessionDto[]>(`/api/projects/${encodeURIComponent(projectId)}/sessions?archived=1&limit=100`));
+  }, [projectId]);
+  const toggleArchived = () => {
+    const open = !archivedOpen;
+    setArchivedOpen(open);
+    if (open) loadArchived().catch((cause) => setError(messageOf(cause)));
+  };
+
+  // Adjust the project's session counter after sessions leave or rejoin the main list.
+  const bumpCount = (delta: number) => setProjects((current) => current.map((project) => project.id === projectId
+    ? { ...project, sessionCount: Math.max(0, project.sessionCount + delta) }
+    : project));
+  // When the open session leaves the list, open its neighbour instead.
+  const leaveList = (id: string) => {
+    if (sessionId !== id) return;
+    const index = sessions.findIndex((session) => session.id === id);
+    const rest = sessions.filter((session) => session.id !== id);
+    setSessionId(rest[Math.min(Math.max(index, 0), rest.length - 1)]?.id || null);
+  };
+  const sessionActions: SessionActions = {
+    rename: async (session, title) => {
+      try {
+        const updated = await api<SessionDto>(`/api/sessions/${session.id}`, { method: "PATCH", body: JSON.stringify({ title }) });
+        updateSession(updated);
+        setArchived((current) => current && current.map((item) => item.id === updated.id ? updated : item));
+      } catch (cause) { setError(messageOf(cause)); }
+    },
+    archive: async (session, value) => {
+      try {
+        const updated = await api<SessionDto>(`/api/sessions/${session.id}`, { method: "PATCH", body: JSON.stringify({ archived: value }) });
+        if (value) {
+          leaveList(session.id);
+          setSessions((current) => current.filter((item) => item.id !== session.id));
+          setArchived((current) => current && [updated, ...current]);
+          bumpCount(-1);
+        } else {
+          setArchived((current) => current && current.filter((item) => item.id !== session.id));
+          setSessions((current) => [...current, updated].sort((a, b) => b.updatedAt - a.updatedAt));
+          bumpCount(1);
+        }
+      } catch (cause) { setError(messageOf(cause)); }
+    },
+    // Errors are left to the confirmation dialog, which shows them.
+    remove: async (session) => {
+      await api(`/api/sessions/${session.id}`, { method: "DELETE" });
+      if (session.archivedAt === null) {
+        leaveList(session.id);
+        setSessions((current) => current.filter((item) => item.id !== session.id));
+        bumpCount(-1);
+      } else {
+        setArchived((current) => current && current.filter((item) => item.id !== session.id));
+      }
+    },
+  };
+  const openSession = (id: string) => { setSessionId(id); setMobileNav(false); };
 
   // Open the mobile drawer, dismissing the on-screen keyboard first so the
   // drawer is not laid out against a shrunken, shifted viewport.
@@ -165,16 +232,17 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
                   <span className="count">{project.sessionCount}</span>
                 </button>
                 {project.id === projectId && <div className="session-list">
-                  {sessions.map((session) => (
-                    <button key={session.id} className={`session-row ${session.id === sessionId ? "active" : ""}`} data-glass-option title={session.title}
-                      onClick={() => { setSessionId(session.id); setMobileNav(false); }}>
-                      <GlassHighlight />
-                      <span className={`session-state ${session.state}`} />
-                      <span><strong>{session.title}</strong><small>{relativeTime(session.updatedAt)}</small></span>
-                    </button>
-                  ))}
+                  {sessions.map((session) => <SessionRow key={session.id} session={session} active={session.id === sessionId}
+                    onOpen={() => openSession(session.id)} actions={sessionActions} />)}
                   {!sessions.length && <p className="empty-small">No sessions in this project yet</p>}
                   {sessionsHaveMore && <button className="load-more-sessions" onClick={loadMoreSessions}>Load more sessions</button>}
+                  <button className={`archived-toggle ${archivedOpen ? "open" : ""}`} onClick={toggleArchived} aria-expanded={archivedOpen}>
+                    <Archive size={13} /><span>Archived</span><ChevronRight size={13} className="chev" />
+                  </button>
+                  {archivedOpen && (archived === null ? <p className="empty-small">Loading…</p>
+                    : archived.length ? archived.map((session) => <SessionRow key={session.id} session={session} active={session.id === sessionId}
+                      onOpen={() => openSession(session.id)} actions={sessionActions} />)
+                    : <p className="empty-small">No archived sessions</p>)}
                 </div>}
               </div>
             ))}

@@ -1,10 +1,10 @@
 // HTTP and websocket endpoints: authentication, projects, sessions, messages, and uploads.
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createReadStream } from "node:fs";
-import { opendir, realpath, stat } from "node:fs/promises";
+import { opendir, realpath, rm, stat } from "node:fs/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { RawData } from "ws";
-import { forkSession, getSessionMessages, listSessions } from "@anthropic-ai/claude-agent-sdk";
+import { deleteSession, forkSession, getSessionInfo, getSessionMessages, listSessions, renameSession } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import {
   EFFORT_LABELS,
@@ -33,6 +33,10 @@ const createSessionBody = z.object({
   projectId: z.string().min(1).max(4096), model: z.string().min(1).max(256), permissionMode: z.enum(PERMISSION_MODES),
   effortLevel: z.enum(EFFORT_LEVELS).default("default"),
 });
+const updateSessionBody = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  archived: z.boolean().optional(),
+}).refine((body) => body.title !== undefined || body.archived !== undefined, "Nothing to update");
 const forkBody = z.object({ messageId: z.string().min(1).max(128), title: z.string().max(120).optional() });
 const wsCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("hello"), lastSeq: z.number().int().min(0).optional() }),
@@ -125,8 +129,11 @@ export async function registerRoutes(app: FastifyInstance, context: RouteContext
 
   app.get("/api/projects/:projectId/sessions", async (request) => {
     const params = z.object({ projectId: z.string().min(1).max(4096) }).parse(request.params);
-    const query = z.object({ limit: z.coerce.number().int().min(1).max(100).default(40), offset: z.coerce.number().int().min(0).default(0) })
-      .parse(request.query);
+    const query = z.object({
+      limit: z.coerce.number().int().min(1).max(100).default(40), offset: z.coerce.number().int().min(0).default(0),
+      archived: z.enum(["0", "1"]).default("0"),
+    }).parse(request.query);
+    if (query.archived === "1") return context.db.listSessions(params.projectId, query.limit, query.offset, true);
     const models = await configuredModels(context.config.claudeConfigDir);
     const defaultModel = models[0];
     if (!defaultModel) throw new Error("No usable model in settings.json");
@@ -153,6 +160,41 @@ export async function registerRoutes(app: FastifyInstance, context: RouteContext
     const row = context.db.getSession(params.sessionId);
     if (!row) throw new Error("Session not found");
     return sessionDto(row);
+  });
+
+  // Rename (written to Claude Code's own transcript, so the CLI shows it too) and/or archive.
+  app.patch("/api/sessions/:sessionId", async (request) => {
+    const params = sessionParams(request);
+    const body = updateSessionBody.parse(request.body);
+    let row = context.db.getSession(params.sessionId);
+    if (!row) throw new Error("Session not found");
+    if (body.title !== undefined && body.title !== row.title) {
+      if (row.sdk_session_id) {
+        context.agents.noteInternalWrite(row.id);
+        await renameSession(row.sdk_session_id, body.title, { dir: row.project_id });
+      }
+      row = context.db.updateSession(row.id, { title: body.title });
+    }
+    if (body.archived !== undefined) row = context.db.setArchived(row.id, body.archived);
+    return sessionDto(row);
+  });
+
+  // Permanently delete a session: its Claude Code transcript, its uploads and its app record.
+  app.delete("/api/sessions/:sessionId", async (request, reply) => {
+    const params = sessionParams(request);
+    const row = context.db.getSession(params.sessionId);
+    if (!row) throw new Error("Session not found");
+    if (context.agents.isRunning(row.id) || row.state === "running" || row.state === "waiting") {
+      return reply.code(409).send({ error: "Stop this session before deleting it" } satisfies ApiErrorBody);
+    }
+    // A transcript removed by hand already is fine; anything else should stop the delete.
+    if (row.sdk_session_id && await getSessionInfo(row.sdk_session_id, { dir: row.project_id })) {
+      await deleteSession(row.sdk_session_id, { dir: row.project_id });
+    }
+    await rm(join(context.config.uploadDir, row.id), { recursive: true, force: true });
+    context.agents.forget(row.id);
+    context.db.deleteSession(row.id);
+    return reply.code(204).send();
   });
 
   app.get("/api/sessions/:sessionId/messages", async (request) => {

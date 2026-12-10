@@ -67,6 +67,8 @@ export interface SessionDto {
   parentMessageId: string | null;
   createdAt: number;
   updatedAt: number;
+  /** When the session was archived (hidden from the main list), or null. */
+  archivedAt: number | null;
 }
 
 export interface ContentBlockDto {
