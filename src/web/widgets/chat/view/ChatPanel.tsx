@@ -9,7 +9,7 @@ import { stateLabel } from "@/shared/lib/labels";
 import { Logo } from "@/shared/ui/Logo";
 import { useGlass } from "@/shared/ui/glass";
 import {
-  ArrowUp, CircleAlert, FileText, FolderOpen, GitBranch, LoaderCircle, Paperclip, ShieldCheck, Square, X,
+  ArrowDown, ArrowUp, CircleAlert, FileText, FolderOpen, GitBranch, LoaderCircle, Paperclip, ShieldCheck, Square, X,
 } from "lucide-react";
 import type {
   AppConfigDto, ContentBlockDto, EffortLevel, MessageDto, PermissionMode, ProjectDto,
@@ -37,7 +37,10 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const [olderOffset, setOlderOffset] = useState(0);
   const [question, setQuestion] = useState<{ interactionId: string; questions: QuestionDto[] } | null>(null);
   const [permission, setPermission] = useState<{ interactionId: string; toolName: string; input: unknown } | null>(null);
-  const endRef = useRef<HTMLDivElement>(null);
+  // Whether the transcript follows new content. It lets go once the reader scrolls up and
+  // takes hold again when they come back to the bottom, send a message or tap the jump button.
+  const stickRef = useRef(true);
+  const [showJump, setShowJump] = useState(false);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Grow the composer with its text (CSS max-height caps it); iOS Safari has no field-sizing.
@@ -49,6 +52,7 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   }, [text]);
   const composerGlass = useGlass<HTMLDivElement>("composer");
   const buttonGlass = useGlass<HTMLButtonElement>("button");
+  const jumpGlass = useGlass<HTMLButtonElement>("button");
   const panelGlass = useGlass<HTMLDivElement>("panel");
   // Whether a turn is streaming in this panel; external reloads wait for it to finish.
   const turnLiveRef = useRef(false);
@@ -118,7 +122,10 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const live = useLiveSession(session.id, handleEvent);
 
   useEffect(() => { loadMessages().catch((cause) => setError(messageOf(cause))); }, [loadMessages]);
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [messages, liveMessages, liveDelta, question, permission]);
+  useEffect(() => {
+    const element = transcriptRef.current;
+    if (element && stickRef.current) element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+  }, [messages, liveMessages, liveDelta, question, permission]);
   // Keep the conversation anchored to its bottom while its box changes height. Opening the
   // keyboard hides the top bar, compacts the composer and then shrinks the whole app to the
   // visible area; without this the messages would jump at each step instead of staying put.
@@ -127,7 +134,15 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
     if (!element) return;
     let height = element.clientHeight;
     let fromBottom = element.scrollHeight - element.scrollTop - height;
-    const remember = () => { fromBottom = element.scrollHeight - element.scrollTop - element.clientHeight; };
+    let lastTop = element.scrollTop;
+    const remember = () => {
+      fromBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
+      // Only an upward scroll lets go: following new content only ever scrolls down.
+      if (fromBottom < 80) stickRef.current = true;
+      else if (element.scrollTop < lastTop - 1) stickRef.current = false;
+      lastTop = element.scrollTop;
+      setShowJump(!stickRef.current);
+    };
     const observer = new ResizeObserver(() => {
       if (element.clientHeight === height) return;
       height = element.clientHeight;
@@ -141,6 +156,7 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   // Send the composed message with its attachments and show it optimistically.
   const send = () => {
     try {
+      stickRef.current = true;
       live.send({ type: "send", text, uploadIds: uploads.map((upload) => upload.id) });
       if (text.trim()) setLiveMessages((current) => [...current, { id: `optimistic-${Date.now()}`, role: "user", blocks: [{ type: "text", text }] }]);
       setText(""); setUploads([]); setError("");
@@ -191,6 +207,14 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const keepComposerFocus = (event: MouseEvent<HTMLButtonElement>) => {
     if (document.activeElement === textareaRef.current) event.preventDefault();
   };
+  // Scroll to the newest message and follow new content again.
+  const jumpToBottom = () => {
+    const element = transcriptRef.current;
+    if (!element) return;
+    stickRef.current = true;
+    setShowJump(false);
+    element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+  };
   return (
     <div className="chat-layout" data-session-id={session.id}>
       <section className="chat-column">
@@ -214,10 +238,11 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
               try { live.send({ type: "permission", interactionId: permission.interactionId, decision, message }); }
               catch (cause) { setError(messageOf(cause)); }
             }} />}
-            <div ref={endRef} />
           </div>
         </div>
         <div className="composer-wrap">
+          <button className={`jump-bottom glass-surface ${showJump ? "visible" : ""}`} ref={jumpGlass} onMouseDown={keepComposerFocus}
+            onClick={jumpToBottom} aria-label="Jump to latest" title="Jump to latest" tabIndex={showJump ? 0 : -1}><ArrowDown size={17} /></button>
           <div className="column">
             {error && <div className="inline-error"><CircleAlert size={15} /><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss"><X size={14} /></button></div>}
             <div className="composer glass-surface" ref={composerGlass}>

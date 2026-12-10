@@ -705,6 +705,24 @@ details[open] > summary > .chev { transform: rotate(180deg); }
 /* --------------------------------------------------------------- composer */
 
 .composer-wrap { grid-area: composer; position: relative; z-index: 3; padding: 4px 0 14px; }
+.jump-bottom {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 8px) scale(0.9);
+  transition: opacity var(--d) ease, transform var(--d) var(--ease-out);
+}
+.jump-bottom.visible { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+.jump-bottom.visible:active { transform: translate(-50%, 0) scale(0.94); }
 .composer {
   --glass-opacity: 45%;
   --glass-blur: 12px;
