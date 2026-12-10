@@ -1,5 +1,5 @@
 // Chat panel: transcript, live streaming, uploads, interaction cards and the message composer.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { MessageView, ProcessView, buildTranscript } from "@/entities/message";
 import { useLiveSession } from "@/features/live-session";
 import { Markdown } from "@/shared/ui/Markdown";
@@ -236,18 +236,20 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
                   void uploadFiles(event.target.files); event.currentTarget.value = "";
                 }} /></label>
                 <div className="composer-session-controls">
-                  <select className="composer-model" aria-label="Model" title="Model"
-                    value={session.model} onChange={(event) => live.send({ type: "set_model", model: event.target.value })}>
+                  <PillSelect className="composer-model" label="Model" value={session.model} display={session.model}
+                    onChange={(model) => live.send({ type: "set_model", model })}>
                     {config.models.map((model) => <option key={model}>{model}</option>)}
-                  </select>
-                  <select className="composer-mode" aria-label="Mode" title="Mode"
-                    value={session.permissionMode} onChange={(event) => changeMode(event.target.value as PermissionMode)}>
+                  </PillSelect>
+                  <PillSelect className="composer-mode" label="Mode" value={session.permissionMode}
+                    display={config.modes.find((mode) => mode.value === session.permissionMode)?.label}
+                    onChange={(mode) => changeMode(mode as PermissionMode)}>
                     {config.modes.map((mode) => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
-                  </select>
-                  <select className="composer-effort" aria-label="Effort" title="Effort level"
-                    value={session.effortLevel} onChange={(event) => live.send({ type: "set_effort", effort: event.target.value as EffortLevel })}>
+                  </PillSelect>
+                  <PillSelect className="composer-effort" label="Effort" value={session.effortLevel}
+                    display={config.efforts.find((effort) => effort.value === session.effortLevel)?.label}
+                    onChange={(effort) => live.send({ type: "set_effort", effort: effort as EffortLevel })}>
                     {config.efforts.map((effort) => <option key={effort.value} value={effort.value}>{effort.label}</option>)}
-                  </select>
+                  </PillSelect>
                 </div>
                 <span className="spacer" />
                 <span className={`connection ${live.status}`} title={`Live connection: ${live.status}`} />
@@ -275,4 +277,15 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
       </aside>
     </div>
   );
+}
+
+// A select drawn as a pill that is exactly as wide as its current label (iOS has no field-sizing);
+// the real select lies invisibly on top so taps still open the native picker.
+function PillSelect({ className, label, value, display, onChange, children }: {
+  className: string; label: string; value: string; display?: string; onChange: (value: string) => void; children: ReactNode;
+}) {
+  return <span className={`select-pill ${className}`} title={label}>
+    <span className="select-pill-label">{display ?? value}</span>
+    <select aria-label={label} value={value} onChange={(event) => onChange(event.target.value)}>{children}</select>
+  </span>;
 }
