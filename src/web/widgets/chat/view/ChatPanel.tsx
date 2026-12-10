@@ -8,6 +8,7 @@ import { api, messageOf } from "@/shared/api/client";
 import { stateLabel } from "@/shared/lib/labels";
 import { Logo } from "@/shared/ui/Logo";
 import { useGlass } from "@/shared/ui/glass";
+import { useImeGuard } from "@/shared/lib/ime";
 import {
   ArrowDown, ArrowUp, CircleAlert, FileText, FolderOpen, GitBranch, LoaderCircle, Paperclip, ShieldCheck, Square, X,
 } from "lucide-react";
@@ -15,6 +16,9 @@ import type {
   AppConfigDto, ContentBlockDto, EffortLevel, MessageDto, PermissionMode, ProjectDto,
   QuestionDto, ServerEvent, SessionDto, SessionState, UploadDto,
 } from "@shared/protocol";
+
+// The loaded slice of saved history and where the next older page starts.
+type History = { messages: MessageDto[]; hasMore: boolean; olderOffset: number };
 
 // Pick the badge colour for a session state.
 function stateTone(state: SessionState): string {
@@ -26,15 +30,21 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   session: SessionDto; project: ProjectDto; config: AppConfigDto;
   onSessionUpdate: (session: SessionDto) => void; onRefreshSessions: () => void; onFork: (session: SessionDto) => void;
 }) {
-  const [messages, setMessages] = useState<MessageDto[]>([]);
+  const [history, setHistory] = useState<History>({ messages: [], hasMore: false, olderOffset: 0 });
+  const { messages, hasMore } = history;
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const loadingOlderRef = useRef(false);
+  // Distance from the content's bottom to restore once an older page has been prepended,
+  // so the message the reader is looking at stays exactly where it was.
+  const restoreRef = useRef<number | null>(null);
   const [liveMessages, setLiveMessages] = useState<MessageDto[]>([]);
   const [liveDelta, setLiveDelta] = useState("");
   const [text, setText] = useState("");
   const [uploads, setUploads] = useState<UploadDto[]>([]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
-  const [hasMore, setHasMore] = useState(false);
-  const [olderOffset, setOlderOffset] = useState(0);
   const [question, setQuestion] = useState<{ interactionId: string; questions: QuestionDto[] } | null>(null);
   const [permission, setPermission] = useState<{ interactionId: string; toolName: string; input: unknown } | null>(null);
   // Whether the transcript follows new content. It lets go once the reader scrolls up and
@@ -43,6 +53,7 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const [showJump, setShowJump] = useState(false);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const ime = useImeGuard<HTMLTextAreaElement>();
   // Grow the composer with its text (CSS max-height caps it); iOS Safari has no field-sizing.
   useLayoutEffect(() => {
     const node = textareaRef.current;
@@ -60,14 +71,44 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const listTimerRef = useRef<number | undefined>(undefined);
   useEffect(() => () => { window.clearTimeout(historyTimerRef.current); window.clearTimeout(listTimerRef.current); }, []);
 
-  // Fetch a page of history, replacing or prepending it depending on the direction.
-  const loadMessages = useCallback(async (offset = 0, prepend = false) => {
-    const result = await api<{ messages: MessageDto[]; hasMore: boolean; nextOffset: number }>(
-      `/api/sessions/${session.id}/messages?limit=100&offset=${offset}`,
-    );
-    setMessages((current) => prepend ? [...result.messages, ...current] : result.messages);
-    setHasMore(result.hasMore); setOlderOffset(result.nextOffset);
-  }, [session.id]);
+  // Fetch one page of history, counted back from the newest message.
+  const fetchPage = useCallback((offset: number) => api<{ messages: MessageDto[]; hasMore: boolean; nextOffset: number }>(
+    `/api/sessions/${session.id}/messages?limit=100&offset=${offset}`,
+  ), [session.id]);
+
+  // Reload the newest page. Earlier pages the reader already pulled in are kept when the new
+  // page still overlaps them, so a reload never throws away what they scrolled back to read.
+  const loadMessages = useCallback(async () => {
+    const page = await fetchPage(0);
+    setHistory((current) => {
+      const first = page.messages[0];
+      const at = first ? current.messages.findIndex((message) => message.id === first.id) : -1;
+      if (at <= 0) return { messages: page.messages, hasMore: page.hasMore, olderOffset: page.nextOffset };
+      return { ...current, messages: [...current.messages.slice(0, at), ...page.messages] };
+    });
+  }, [fetchPage]);
+
+  // Prepend the next older page. Offsets count from the newest message, so messages that
+  // arrived since the last page shift it into overlap; drop those duplicates by id.
+  const loadOlder = useCallback(async () => {
+    if (loadingOlderRef.current || !historyRef.current.hasMore) return;
+    loadingOlderRef.current = true; setLoadingOlder(true);
+    try {
+      const page = await fetchPage(historyRef.current.olderOffset);
+      const element = transcriptRef.current;
+      if (element) restoreRef.current = element.scrollHeight - element.scrollTop;
+      setHistory((current) => {
+        const known = new Set(current.messages.map((message) => message.id));
+        return {
+          messages: [...page.messages.filter((message) => !known.has(message.id)), ...current.messages],
+          hasMore: page.hasMore, olderOffset: page.nextOffset,
+        };
+      });
+    } catch (cause) { setError(messageOf(cause)); }
+    finally { loadingOlderRef.current = false; setLoadingOlder(false); }
+  }, [fetchPage]);
+  const loadOlderRef = useRef(loadOlder);
+  loadOlderRef.current = loadOlder;
 
   // Apply one server event to the transcript, interaction prompts and error state.
   const handleEvent = useCallback((event: ServerEvent) => {
@@ -122,8 +163,21 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const live = useLiveSession(session.id, handleEvent);
 
   useEffect(() => { loadMessages().catch((cause) => setError(messageOf(cause))); }, [loadMessages]);
+  // Put the reader back on the message they were reading after older history is prepended,
+  // before the browser paints. Set explicitly (and instantly, since the transcript scrolls
+  // smoothly by default) rather than trusting scroll anchoring, which iOS Safari lacks.
+  const restoredRef = useRef(false);
+  useLayoutEffect(() => {
+    const element = transcriptRef.current;
+    if (!element || restoreRef.current === null) return;
+    element.scrollTo({ top: element.scrollHeight - restoreRef.current, behavior: "instant" });
+    restoreRef.current = null;
+    restoredRef.current = true;
+  }, [messages]);
   useEffect(() => {
     const element = transcriptRef.current;
+    // Older history landing above the reader is not new content to follow.
+    if (restoredRef.current) { restoredRef.current = false; return; }
     if (element && stickRef.current) element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
   }, [messages, liveMessages, liveDelta, question, permission]);
   // Keep the conversation anchored to its bottom while its box changes height. Opening the
@@ -142,6 +196,9 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
       else if (element.scrollTop < lastTop - 1) stickRef.current = false;
       lastTop = element.scrollTop;
       setShowJump(!stickRef.current);
+      // Fetch earlier messages well before the reader reaches the top so scrolling rarely stalls.
+      // Only once they have scrolled up themselves: the opening scroll to the bottom starts at 0.
+      if (!stickRef.current && element.scrollTop < element.clientHeight * 1.5) void loadOlderRef.current();
     };
     const observer = new ResizeObserver(() => {
       if (element.clientHeight === height) return;
@@ -224,7 +281,7 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
         </header>
         <div className="transcript scroll" ref={transcriptRef}>
           <div className="column">
-            {hasMore && <button className="load-older btn sm" onClick={() => loadMessages(olderOffset, true)}>Load earlier messages</button>}
+            {hasMore && <div className="load-older" aria-live="polite">{loadingOlder && <LoaderCircle size={16} className="spin" aria-label="Loading earlier messages" />}</div>}
             {!allMessages.length && !liveDelta && <div className="conversation-empty"><Logo size={36} /><h3>Start here</h3><p>Runs on this Mac and saves into Claude Code's native session history.</p></div>}
             {transcript.map((item) => item.kind === "message" ? renderMessage(item.message, item.key) :
               <ProcessView key={item.key} stats={item.stats}>{item.messages.map((message, index) => renderMessage(message, `${message.id}-${index}`))}</ProcessView>)}
@@ -254,7 +311,7 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
                 <button aria-label={`Remove ${upload.name}`} onClick={() => setUploads((items) => items.filter((item) => item.id !== upload.id))}><X size={12} /></button>
               </div>)}</div>}
               <textarea aria-label="Message to Claude" value={text} onChange={(event) => setText(event.target.value)}
-                onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); } }}
+                {...ime.handlers} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !ime.isComposing(event)) { event.preventDefault(); send(); } }}
                 placeholder={working ? "Claude is working…" : "Message Claude"} rows={1} ref={textareaRef} />
               <div className="composer-actions">
                 <label className="attach-button tool-btn" title="Upload images or files">{uploading ? <LoaderCircle size={17} className="spin" /> : <Paperclip size={17} />}<input type="file" multiple onChange={(event) => {

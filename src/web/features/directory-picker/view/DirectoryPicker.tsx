@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { ArrowUp, CircleAlert, Folder, X } from "lucide-react";
 import { api, messageOf } from "@/shared/api/client";
+import { useImeGuard } from "@/shared/lib/ime";
 import type { ProjectDto } from "@shared/protocol";
 
 // Present the modal dialog that browses directories and adds one as a project.
@@ -10,6 +11,7 @@ export function DirectoryPicker({ onClose, onAdded }: { onClose: () => void; onA
   const [parent, setParent] = useState<string | null>(null);
   const [entries, setEntries] = useState<Array<{ name: string; path: string }>>([]);
   const [error, setError] = useState("");
+  const ime = useImeGuard<HTMLInputElement>();
   // Fetch the directory listing for the given path, or the root when omitted.
   const browse = async (target?: string) => {
     try {
@@ -26,7 +28,7 @@ export function DirectoryPicker({ onClose, onAdded }: { onClose: () => void; onA
   return <div className="modal-backdrop" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal" role="dialog" aria-modal="true" aria-label="Select project directory">
     <header><div><h2>Select project directory</h2><p>Browse this Mac and pick the folder Claude Code should work in.</p></div><button className="btn ghost icon sm" onClick={onClose} aria-label="Close"><X size={16} /></button></header>
     <div className="path-input"><input className="input mono" value={path} onChange={(event) => setPath(event.target.value)}
-      onKeyDown={(event) => { if (event.key === "Enter") browse(path); }} /><button className="btn" onClick={() => browse(path)}>Go</button></div>
+      {...ime.handlers} onKeyDown={(event) => { if (event.key === "Enter" && !ime.isComposing(event)) browse(path); }} /><button className="btn" onClick={() => browse(path)}>Go</button></div>
     <div className="directory-list">{parent && <button onClick={() => browse(parent)}><span><ArrowUp size={15} /></span><strong>Up one level</strong></button>}
       {entries.map((entry) => <button key={entry.path} onDoubleClick={() => browse(entry.path)} onClick={() => setPath(entry.path)} className={path === entry.path ? "selected" : ""}><span><Folder size={15} /></span><strong>{entry.name}</strong><small>Double-click to open</small></button>)}</div>
     {error && <p className="form-error"><CircleAlert size={14} />{error}</p>}<footer><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn primary" onClick={add}>Use this directory</button></footer>
