@@ -26,6 +26,9 @@ describe("configuration security", () => {
   it("redacts credential-like values", () => {
     expect(redactSecrets("ANTHROPIC_AUTH_TOKEN=token-super-secret-value")).not.toContain("super-secret");
     expect(redactSecrets("https://alice:password@example.com/path")).not.toContain("password");
+    expect(redactSecrets("auth sk-ant-api03-abcdefgh1234")).not.toContain("abcdefgh");
+    expect(redactSecrets("api_key_0123456789abcdef")).not.toContain("0123456789");
+    expect(redactSecrets("<task-notification> and monkey_business_x")).toBe("<task-notification> and monkey_business_x");
     expect(redactSecrets("gateway https://private.example/v1", ["https://private.example/v1"]))
       .toBe("gateway [REDACTED]");
   });

@@ -4,6 +4,7 @@ import { MessageView, ProcessView, buildTranscript } from "@/entities/message";
 import { useLiveSession } from "@/features/live-session";
 import { Markdown } from "@/shared/ui/Markdown";
 import { PermissionCard, QuestionCard } from "./InteractionCards";
+import { TasksTray } from "./TasksTray";
 import { api, messageOf } from "@/shared/api/client";
 import { stateLabel } from "@/shared/lib/labels";
 import { Logo } from "@/shared/ui/Logo";
@@ -13,8 +14,8 @@ import {
   ArrowDown, ArrowUp, CircleAlert, FileText, FolderOpen, GitBranch, LoaderCircle, Paperclip, ShieldCheck, Square, X,
 } from "lucide-react";
 import type {
-  AppConfigDto, ContentBlockDto, EffortLevel, MessageDto, PermissionMode, ProjectDto,
-  QuestionDto, ServerEvent, SessionDto, SessionState, UploadDto,
+  AppConfigDto, BackgroundTaskDto, ContentBlockDto, EffortLevel, MessageDto, PermissionMode, ProjectDto,
+  QuestionDto, ServerEvent, SessionDto, SessionState, TasksChangedDto, UploadDto,
 } from "@shared/protocol";
 
 // The loaded slice of saved history and where the next older page starts.
@@ -47,6 +48,7 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const [error, setError] = useState("");
   const [question, setQuestion] = useState<{ interactionId: string; questions: QuestionDto[] } | null>(null);
   const [permission, setPermission] = useState<{ interactionId: string; toolName: string; input: unknown } | null>(null);
+  const [tasks, setTasks] = useState<BackgroundTaskDto[]>([]);
   // Whether the transcript follows new content. It lets go once the reader scrolls up and
   // takes hold again when they come back to the bottom, send a message or tap the jump button.
   const stickRef = useRef(true);
@@ -149,6 +151,7 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
         }, 400);
         break;
       }
+      case "tasks.changed": setTasks((event.payload as TasksChangedDto).tasks); break;
       case "command.error": setError(String((event.payload as { message?: string }).message || "Operation failed")); break;
       case "turn.failed":
         setQuestion(null); setPermission(null);
@@ -301,6 +304,9 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
           <button className={`jump-bottom glass-surface ${showJump ? "visible" : ""}`} ref={jumpGlass} onMouseDown={keepComposerFocus}
             onClick={jumpToBottom} aria-label="Jump to latest" title="Jump to latest" tabIndex={showJump ? 0 : -1}><ArrowDown size={17} /></button>
           <div className="column">
+            <TasksTray tasks={tasks} onStop={(taskId) => {
+              try { live.send({ type: "stop_task", taskId }); } catch (cause) { setError(messageOf(cause)); }
+            }} />
             {error && <div className="inline-error"><CircleAlert size={15} /><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss"><X size={14} /></button></div>}
             <div className="composer glass-surface" ref={composerGlass}>
               {uploads.length > 0 && <div className="upload-chips">{uploads.map((upload) => <div className={`upload-chip ${upload.isImage ? "image" : ""}`} key={upload.id}>

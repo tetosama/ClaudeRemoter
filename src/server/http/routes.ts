@@ -47,6 +47,7 @@ const wsCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("set_model"), model: z.string().min(1).max(256) }),
   z.object({ type: z.literal("set_effort"), effort: z.enum(EFFORT_LEVELS) }),
   z.object({ type: z.literal("interrupt") }),
+  z.object({ type: z.literal("stop_task"), taskId: z.string().min(1).max(200) }),
 ]);
 
 export interface RouteContext {
@@ -133,7 +134,7 @@ export async function registerRoutes(app: FastifyInstance, context: RouteContext
       limit: z.coerce.number().int().min(1).max(100).default(40), offset: z.coerce.number().int().min(0).default(0),
       archived: z.enum(["0", "1"]).default("0"),
     }).parse(request.query);
-    if (query.archived === "1") return context.db.listSessions(params.projectId, query.limit, query.offset, true);
+    if (query.archived === "1") return context.db.listSessions(params.projectId, query.limit, query.offset, true).map((item) => context.agents.decorate(item));
     const models = await configuredModels(context.config.claudeConfigDir);
     const defaultModel = models[0];
     if (!defaultModel) throw new Error("No usable model in settings.json");
@@ -145,7 +146,7 @@ export async function registerRoutes(app: FastifyInstance, context: RouteContext
         createdAt: item.createdAt, updatedAt: item.lastModified,
       });
     }
-    return context.db.listSessions(params.projectId, query.limit, query.offset);
+    return context.db.listSessions(params.projectId, query.limit, query.offset).map((item) => context.agents.decorate(item));
   });
 
   app.post("/api/sessions", async (request) => {
@@ -159,7 +160,7 @@ export async function registerRoutes(app: FastifyInstance, context: RouteContext
     const params = sessionParams(request);
     const row = context.db.getSession(params.sessionId);
     if (!row) throw new Error("Session not found");
-    return sessionDto(row);
+    return context.agents.decorate(sessionDto(row));
   });
 
   // Rename (written to Claude Code's own transcript, so the CLI shows it too) and/or archive.
@@ -176,7 +177,7 @@ export async function registerRoutes(app: FastifyInstance, context: RouteContext
       row = context.db.updateSession(row.id, { title: body.title });
     }
     if (body.archived !== undefined) row = context.db.setArchived(row.id, body.archived);
-    return sessionDto(row);
+    return context.agents.decorate(sessionDto(row));
   });
 
   // Permanently delete a session: its Claude Code transcript, its uploads and its app record.

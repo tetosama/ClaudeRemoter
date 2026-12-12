@@ -193,7 +193,8 @@ export function redactSecrets(value: string, exactValues: readonly string[] = []
     if (secret.length >= 4) redacted = redacted.split(secret).join("[REDACTED]");
   }
   return redacted
-    .replace(/(sk|key|token|bearer)[-_a-z0-9]{8,}/gi, "[REDACTED]")
+    // Only where a word starts (after "_" or "-" too, as in api_key_...), not inside words like "task-notification".
+    .replace(/(?<![a-z0-9])(sk|key|token|bearer)[-_a-z0-9]{8,}/gi, "[REDACTED]")
     .replace(/(ANTHROPIC_(?:AUTH_TOKEN|API_KEY)\s*[=:]\s*)\S+/gi, "$1[REDACTED]")
     .replace(/https?:\/\/[^\s/@]+:[^\s/@]+@/g, "https://[REDACTED]@");
 }

@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockState = vi.hoisted(() => ({
-  scenario: "success" as "success" | "question" | "permission" | "blocking" | "error",
+  scenario: "success" as "success" | "question" | "permission" | "blocking" | "error" | "background" | "resume-notice",
+  stopRequested: null as null | (() => void),
+  inputClosed: false,
   lastPermissionResult: null as any,
   calls: [] as Array<{ resume?: string; effort?: string; streaming: boolean }>,
   controls: null as null | {
@@ -12,6 +14,7 @@ const mockState = vi.hoisted(() => ({
     setPermissionMode: ReturnType<typeof vi.fn>;
     setModel: ReturnType<typeof vi.fn>;
     applyFlagSettings: ReturnType<typeof vi.fn>;
+    stopTask: ReturnType<typeof vi.fn>;
   },
 }));
 
@@ -19,8 +22,31 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: ({ prompt, options }: any) => {
     mockState.calls.push({ resume: options.resume, effort: options.effort, streaming: Boolean(prompt?.[Symbol.asyncIterator]) });
     let interrupted = false;
+    const stopped = new Promise<void>((resolve) => { mockState.stopRequested = resolve; });
     const generator = (async function* () {
       yield { type: "system", subtype: "init", session_id: "11111111-1111-4111-8111-111111111111" };
+      if (mockState.scenario === "background") {
+        // Like the real CLI: read turns from the open input, keep a background task alive
+        // across them, and leave once it is stopped and the input closes.
+        const sid = "11111111-1111-4111-8111-111111111111";
+        const input = prompt[Symbol.asyncIterator]();
+        await input.next();
+        yield { type: "system", subtype: "background_tasks_changed", session_id: sid, tasks: [{ task_id: "bg1", task_type: "local_bash", description: "Watch the build" }] };
+        yield { type: "system", subtype: "task_started", session_id: sid, task_id: "bg1", tool_use_id: "toolu_1", description: "Watch the build", task_type: "local_bash", is_backgrounded: true };
+        yield { type: "assistant", uuid: "bg-1", session_id: sid, message: { role: "assistant", content: [{ type: "text", text: "started" }] } };
+        yield { type: "result", subtype: "success", session_id: sid, is_error: false };
+        const second = await input.next();
+        if (!second.done) {
+          yield { type: "assistant", uuid: "bg-2", session_id: sid, message: { role: "assistant", content: [{ type: "text", text: "still here" }] } };
+          yield { type: "result", subtype: "success", session_id: sid, is_error: false };
+        }
+        await stopped;
+        yield { type: "system", subtype: "background_tasks_changed", session_id: sid, tasks: [] };
+        yield { type: "system", subtype: "task_updated", session_id: sid, task_id: "bg1", patch: { status: "killed", end_time: Date.now() } };
+        yield { type: "system", subtype: "task_notification", session_id: sid, task_id: "bg1", status: "stopped", summary: "Stopped", output_file: "" };
+        mockState.inputClosed = (await input.next()).done === true;
+        return;
+      }
       if (mockState.scenario === "question") {
         mockState.lastPermissionResult = await options.canUseTool("AskUserQuestion", {
           questions: [{ question: "Which mode?", header: "Mode", multiSelect: true, options: [
@@ -35,6 +61,11 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
         while (!interrupted) await new Promise((resolve) => setTimeout(resolve, 5));
         return;
       }
+      if (mockState.scenario === "resume-notice") {
+        // A resumed CLI first reports a task left unfinished, closing that with an empty result.
+        yield { type: "system", subtype: "task_notification", session_id: "11111111-1111-4111-8111-111111111111", task_id: "old", status: "stopped", summary: "Unfinished at resume", output_file: "" };
+        yield { type: "result", subtype: "success", session_id: "11111111-1111-4111-8111-111111111111", stop_reason: null, is_error: false };
+      }
       if (mockState.scenario === "error") throw new Error("gateway https://secret-gateway.local failed");
       yield { type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "hello" } } };
       yield { type: "assistant", uuid: "message-1", session_id: "11111111-1111-4111-8111-111111111111", message: {
@@ -47,6 +78,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
       setPermissionMode: vi.fn(async () => undefined),
       setModel: vi.fn(async () => undefined),
       applyFlagSettings: vi.fn(async () => undefined),
+      stopTask: vi.fn(async () => { mockState.stopRequested?.(); }),
     };
     mockState.controls = controls;
     return Object.assign(generator, { ...controls, close: vi.fn(() => { interrupted = true; }) });
@@ -63,6 +95,8 @@ describe("AgentManager with a fake Claude SDK transport", () => {
     mockState.lastPermissionResult = null;
     mockState.calls = [];
     mockState.controls = null;
+    mockState.stopRequested = null;
+    mockState.inputClosed = false;
   });
 
   it("creates, streams and persists a resumable SDK session", async () => {
@@ -140,6 +174,44 @@ describe("AgentManager with a fake Claude SDK transport", () => {
     const failed = fixture.frames.find((frame) => frame.type === "turn.failed");
     expect(failed.payload.message).toContain("[REDACTED]");
     expect(failed.payload.message).not.toContain("secret-gateway");
+    fixture.db.close();
+  });
+
+  it("keeps the process for later turns while a background task runs, and stops the task", async () => {
+    mockState.scenario = "background";
+    const fixture = await createFixture();
+    await fixture.manager.command(fixture.sessionId, { type: "send", text: "start a watcher" });
+    // The turn is over even though the process (and its task) keeps running.
+    expect(fixture.db.getSession(fixture.sessionId)?.state).toBe("idle");
+    const listed = fixture.frames.filter((frame) => frame.type === "tasks.changed").at(-1);
+    expect(listed.payload.tasks).toMatchObject([{ id: "bg1", kind: "shell", status: "running", description: "Watch the build" }]);
+    const metadata = fixture.frames.filter((frame) => frame.type === "session.metadata").at(-1);
+    expect(metadata.payload.backgroundTasks).toBe(1);
+
+    // A second message goes to the same process instead of starting a new one.
+    await fixture.manager.command(fixture.sessionId, { type: "send", text: "anything new?" });
+    expect(mockState.calls).toHaveLength(1);
+    expect(fixture.frames.filter((frame) => frame.type === "turn.completed")).toHaveLength(2);
+
+    await fixture.manager.command(fixture.sessionId, { type: "stop_task", taskId: "bg1" });
+    expect(mockState.controls?.stopTask).toHaveBeenCalledWith("bg1");
+    await waitFor(() => mockState.inputClosed);
+    const final = fixture.frames.filter((frame) => frame.type === "tasks.changed").at(-1);
+    expect(final.payload.tasks).toMatchObject([{ id: "bg1", status: "stopped", summary: "Stopped" }]);
+    await expect(fixture.manager.command(fixture.sessionId, { type: "stop_task", taskId: "bg1" })).rejects.toThrow("no longer running");
+    fixture.db.close();
+  });
+
+  it("does not end the turn at the result that closes a resume notice", async () => {
+    mockState.scenario = "resume-notice";
+    const fixture = await createFixture();
+    await fixture.manager.command(fixture.sessionId, { type: "send", text: "hello again" });
+    const completed = fixture.frames.filter((frame) => frame.type === "turn.completed");
+    expect(completed).toHaveLength(1);
+    expect(fixture.frames.filter((frame) => frame.type === "turn.started")).toHaveLength(1);
+    const reply = fixture.frames.findIndex((frame) => frame.type === "assistant.message");
+    expect(reply).toBeGreaterThan(-1);
+    expect(fixture.frames.indexOf(completed[0])).toBeGreaterThan(reply);
     fixture.db.close();
   });
 

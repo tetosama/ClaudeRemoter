@@ -69,6 +69,8 @@ export interface SessionDto {
   updatedAt: number;
   /** When the session was archived (hidden from the main list), or null. */
   archivedAt: number | null;
+  /** Background tasks (shell commands, subagents, ...) still running in this session's Claude process. */
+  backgroundTasks: number;
 }
 
 export interface ContentBlockDto {
@@ -86,6 +88,28 @@ export interface MessageDto {
   role: "user" | "assistant";
   blocks: ContentBlockDto[];
   timestamp?: number;
+}
+
+export type BackgroundTaskStatus = "running" | "paused" | "completed" | "failed" | "stopped";
+
+/** A background task Claude started in a session: a shell command, a subagent, a monitor, a workflow... */
+export interface BackgroundTaskDto {
+  id: string;
+  /** Friendly kind, e.g. "shell" or "subagent"; unknown kinds pass through as the SDK names them. */
+  kind: string;
+  description: string;
+  status: BackgroundTaskStatus;
+  startedAt: number;
+  endedAt: number | null;
+  /** The tool call that started it, when known. */
+  toolUseId: string | null;
+  /** How it ended, as Claude Code summarizes it. */
+  summary: string | null;
+}
+
+/** Payload of "tasks.changed": the session's whole task list, which replaces the previous one. */
+export interface TasksChangedDto {
+  tasks: BackgroundTaskDto[];
 }
 
 export interface UploadDto {
@@ -126,6 +150,7 @@ export type ServerEventType =
   | "turn.completed"
   | "turn.failed"
   | "turn.interrupted"
+  | "tasks.changed"
   | "command.error";
 
 export interface ServerEvent<T = unknown> {
@@ -144,7 +169,8 @@ export type ClientCommand =
   | { type: "set_mode"; mode: PermissionMode }
   | { type: "set_model"; model: string }
   | { type: "set_effort"; effort: EffortLevel }
-  | { type: "interrupt" };
+  | { type: "interrupt" }
+  | { type: "stop_task"; taskId: string };
 
 export interface ApiErrorBody {
   error: string;

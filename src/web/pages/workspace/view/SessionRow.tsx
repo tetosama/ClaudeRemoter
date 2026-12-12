@@ -1,7 +1,7 @@
 // One session in the sidebar: opens the session, and a kebab menu renames, archives or deletes it.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Archive, ArchiveRestore, EllipsisVertical, Pencil, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, EllipsisVertical, Layers, Pencil, Trash2 } from "lucide-react";
 import { relativeTime } from "@/shared/lib/format";
 import { useImeGuard } from "@/shared/lib/ime";
 import { GlassHighlight } from "@/shared/ui/GlassHighlight";
@@ -34,7 +34,9 @@ export function SessionRow({ session, active, onOpen, actions }: {
       }} />
       : <button className="session-open" title={session.title} onClick={onOpen}>
         <span className={`session-state ${session.state}`} />
-        <span><strong>{session.title}</strong><small>{relativeTime(session.updatedAt)}</small></span>
+        <span><strong>{session.title}</strong><small>{relativeTime(session.updatedAt)}
+          {session.backgroundTasks > 0 && <span className="session-tasks" title={`${session.backgroundTasks} background task${session.backgroundTasks === 1 ? "" : "s"} running`}>
+            <Layers size={10} />{session.backgroundTasks}</span>}</small></span>
       </button>}
     {!renaming && <button ref={kebabRef} className="session-kebab" aria-label={`Actions for ${session.title}`} title="More actions"
       aria-haspopup="menu" aria-expanded={Boolean(menu)}

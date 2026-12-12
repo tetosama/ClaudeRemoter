@@ -1,7 +1,9 @@
 // Runs Claude agent turns for sessions, buffering and broadcasting events to websocket clients.
+// Each session keeps one Claude process across turns while it has background tasks running, so
+// those tasks can be listed and stopped; once it is idle with none, its input closes and it exits.
 import { randomUUID } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { mkdir, readFile, stat } from "node:fs/promises";
+import { basename, join } from "node:path";
 import type { WebSocket } from "ws";
 import { query, renameSession } from "@anthropic-ai/claude-agent-sdk";
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -12,12 +14,15 @@ import type {
   QuestionDto,
   ServerEvent,
   ServerEventType,
+  SessionDto,
+  TasksChangedDto,
 } from "../../shared/protocol.js";
 import type { RuntimeConfig } from "../infra/config.js";
 import { redactSecrets } from "../infra/config.js";
 import type { AppDatabase, SessionRecord, UploadRecord } from "../data/db.js";
 import { DRAFT_TITLE, sessionDto } from "../data/db.js";
 import { IMAGE_MIMES, MAX_TURN_UPLOAD_BYTES } from "../data/uploads.js";
+import { BackgroundTasks } from "./background-tasks.js";
 import { normalizeTranscriptMessage, sdkSessionId, streamDeltaFromSdkMessage } from "./messages.js";
 
 const MAX_BUFFER_EVENTS = 2_000;
@@ -31,17 +36,34 @@ interface PendingInteraction {
   reject: (error: Error) => void;
 }
 
+// The turn in progress: who waits for it, and the title to write back once it ends.
+interface Turn {
+  done: () => void;
+  keptTitle: string | null;
+}
+
 interface LiveSession {
   seq: number;
   events: ServerEvent[];
   eventBytes: number;
   sockets: Set<WebSocket>;
+  // The session's Claude process, its open input and the loop reading its output.
   query: any | null;
+  input: InputQueue | null;
+  pump: Promise<void> | null;
   running: boolean;
+  turn: Turn | null;
   pending: Map<string, PendingInteraction>;
   interrupted: boolean;
   internalWriteUntil: number;
+  tasks: BackgroundTasks;
+  // A task notice came in and the model has not answered since. The CLI closes a notice it
+  // only reports (such as tasks left unfinished when a session is resumed) with a result of
+  // its own; that result must not end the user's turn, which is still to come.
+  noticeOnly: boolean;
 }
+
+type TurnOutcome = "completed" | "interrupted" | "failed";
 
 export class AgentManager {
   private readonly sessions = new Map<string, LiveSession>();
@@ -57,6 +79,7 @@ export class AgentManager {
     live.sockets.add(socket);
     for (const event of live.events) if (event.seq > lastSeq) safeSend(socket, event);
     safeSend(socket, this.ephemeralMetadata(sessionId, live));
+    safeSend(socket, this.ephemeral(sessionId, live, "tasks.changed", { tasks: live.tasks.list() } satisfies TasksChangedDto));
     return () => live.sockets.delete(socket);
   }
 
@@ -85,6 +108,9 @@ export class AgentManager {
         return;
       case "interrupt":
         await this.interrupt(sessionId);
+        return;
+      case "stop_task":
+        await this.stopTask(sessionId, command.taskId);
         return;
     }
   }
@@ -115,28 +141,36 @@ export class AgentManager {
     return this.sessions.get(sessionId)?.running ?? false;
   }
 
+  // Add what only the live process knows (its running background tasks) to a stored session.
+  decorate(session: SessionDto): SessionDto {
+    return { ...session, backgroundTasks: this.sessions.get(session.id)?.tasks.liveCount() ?? 0 };
+  }
+
   // Note that the app itself is about to write the session's transcript (a rename), so the
   // file watcher does not report it to clients as a change made by the Claude CLI.
   noteInternalWrite(sessionId: string): void {
     this.live(sessionId).internalWriteUntil = Date.now() + 3_000;
   }
 
-  // Drop the in-memory state of a deleted session and close its sockets.
+  // Drop the in-memory state of a deleted session, end its Claude process and close its sockets.
   forget(sessionId: string): void {
     const live = this.sessions.get(sessionId);
     if (!live) return;
+    closeProcess(live);
     for (const socket of live.sockets) socket.close();
     this.sessions.delete(sessionId);
   }
 
-  // Interrupt every running session, used when the server shuts down.
+  // Interrupt every running turn and end every Claude process, used when the server shuts down.
   async shutdown(): Promise<void> {
     await Promise.all([...this.sessions.keys()].map((id) => this.interrupt(id)));
+    for (const live of this.sessions.values()) closeProcess(live);
   }
 
-  // Run one agent turn: build the prompt, stream results, and update session state.
+  // Run one agent turn: hand the message to the session's Claude process (starting one if
+  // needed) and wait until that turn's result arrives.
   private async send(sessionId: string, text: string, uploadIds: string[]): Promise<void> {
-    const row = this.requireSession(sessionId);
+    let row = this.requireSession(sessionId);
     if (!(await isDirectory(row.project_id))) throw new Error("The project directory is currently unavailable");
     const live = this.live(sessionId);
     if (live.running) throw new Error("This session is already running. Wait for it or stop the current turn first");
@@ -146,20 +180,37 @@ export class AgentManager {
     const totalBytes = uploads.reduce((sum, upload) => sum + upload.size, 0);
     if (totalBytes > MAX_TURN_UPLOAD_BYTES) throw new Error("Attachments for this turn exceed 100 MiB in total");
     if (!text.trim() && uploads.length === 0) throw new Error("Message cannot be empty");
+    // A process whose input already closed is on its way out (it may still be answering a
+    // finished background task); let it finish before a new one resumes the session.
+    if (live.input?.ended && live.pump) await live.pump;
+    if (live.running) throw new Error("This session is already running. Wait for it or stop the current turn first");
 
     // A draft the user already renamed keeps that name; it is written to the transcript after
     // this first turn, otherwise the next history import would replace it with the first prompt.
+    row = this.requireSession(sessionId);
     const keptTitle = row.state === "draft" && row.title !== DRAFT_TITLE ? row.title : null;
-    live.interrupted = false;
-    live.running = true;
-    this.runningCount += 1;
     this.db.updateSession(sessionId, {
-      state: "running",
       title: row.state === "draft" && text.trim() && !keptTitle ? summarizeTitle(text) : row.title,
-      updatedAt: Date.now(),
     });
-    this.emit(sessionId, "turn.started", { text, uploadIds });
+    const done = this.beginTurn(sessionId, live, { text, uploadIds }, keptTitle);
+    try {
+      const message = await buildUserMessage(text, uploads);
+      if (live.interrupted) throw new Error("User interrupted the turn");
+      if (!live.input) await this.startProcess(sessionId, live);
+      live.input!.push(message);
+    } catch (error) {
+      const message = redactSecrets(error instanceof Error ? error.message : String(error), this.config.sensitiveValues);
+      this.finishTurn(sessionId, live, live.interrupted ? "interrupted" : "failed", { message });
+    }
+    await done;
+  }
 
+  // Start the session's Claude process with an input that stays open for later turns.
+  private async startProcess(sessionId: string, live: LiveSession): Promise<void> {
+    const row = this.requireSession(sessionId);
+    // Attachments of every turn land in this one folder; allow it up front since the process outlives a turn.
+    const uploadDir = join(this.config.uploadDir, sessionId);
+    await mkdir(uploadDir, { recursive: true, mode: 0o700 });
     const options: Record<string, unknown> = {
       cwd: row.project_id,
       model: row.model,
@@ -169,66 +220,111 @@ export class AgentManager {
       pathToClaudeCodeExecutable: this.config.claudePath,
       settingSources: ["user", "project", "local"],
       includePartialMessages: true,
-      additionalDirectories: [...new Set(uploads
-        .filter((upload) => !IMAGE_MIMES.has(upload.mime))
-        .map((upload) => dirname(upload.storage_path)))],
+      additionalDirectories: [uploadDir],
       resume: row.sdk_session_id || undefined,
       canUseTool: (toolName: string, input: Record<string, unknown>, context: { signal?: AbortSignal } = {}) =>
         this.requestInteraction(sessionId, toolName, input, context.signal),
     };
+    const input = new InputQueue();
+    const agentQuery = query({ prompt: input as any, options: options as any });
+    live.input = input;
+    live.query = agentQuery;
+    live.pump = this.pump(sessionId, live, agentQuery, input);
+  }
 
+  // Read the process's output for as long as it runs: turns, tool blocks and background tasks.
+  private async pump(sessionId: string, live: LiveSession, agentQuery: any, input: InputQueue): Promise<void> {
+    let failure: string | null = null;
     try {
-      const prompt = await buildPrompt(text, uploads);
-      if (live.interrupted) throw new Error("User interrupted the turn");
-      const agentQuery = query({ prompt: prompt as any, options: options as any });
-      live.query = agentQuery;
-      let completedPayload: Record<string, unknown> = {};
       for await (const message of agentQuery) {
         live.internalWriteUntil = Date.now() + 3_000;
         const discoveredId = sdkSessionId(message);
-        const current = this.db.getSession(sessionId)!;
+        const current = this.db.getSession(sessionId);
+        if (!current) break;
         if (discoveredId && current.sdk_session_id !== discoveredId) {
-          this.db.updateSession(sessionId, { sdkSessionId: discoveredId, state: "running", updatedAt: Date.now() });
-          this.emit(sessionId, "session.metadata", sessionDto(this.db.getSession(sessionId)!));
+          this.db.updateSession(sessionId, { sdkSessionId: discoveredId, updatedAt: Date.now() });
+          this.emitMetadata(sessionId);
         }
+        if (startsWork(message)) live.noticeOnly = false;
+        else if (isRecord(message) && message.type === "system" && message.subtype === "task_notification") live.noticeOnly = true;
+        // Claude answering on its own: a background task finished and it reports on it.
+        if (!live.running && startsWork(message)) void this.beginTurn(sessionId, live, { text: "", uploadIds: [], trigger: "background_task" }, null);
         const delta = streamDeltaFromSdkMessage(message);
         if (delta) this.emit(sessionId, "assistant.delta", { text: delta });
         this.forwardStructuredMessage(sessionId, message);
-        if (isRecord(message) && message.type === "result") {
-          completedPayload = {
+        if (live.tasks.apply(message)) this.emitTasks(sessionId, live);
+        if (isRecord(message) && message.type === "result" && live.noticeOnly) {
+          live.noticeOnly = false;
+        } else if (isRecord(message) && message.type === "result") {
+          this.finishTurn(sessionId, live, live.interrupted ? "interrupted" : "completed", {
             subtype: message.subtype,
             stopReason: message.stop_reason,
             durationMs: message.duration_ms,
             costUsd: message.total_cost_usd,
             isError: message.is_error,
-          };
+          });
         }
-      }
-      if (live.interrupted) {
-        this.db.updateSession(sessionId, { state: "interrupted", updatedAt: Date.now() });
-        this.emit(sessionId, "turn.interrupted", {});
-      } else {
-        this.db.updateSession(sessionId, { state: "idle", updatedAt: Date.now() });
-        this.emit(sessionId, "turn.completed", completedPayload);
+        this.closeInputIfIdle(live);
       }
     } catch (error) {
-      const message = redactSecrets(error instanceof Error ? error.message : String(error), this.config.sensitiveValues);
-      const state = live.interrupted ? "interrupted" : "error";
-      this.db.updateSession(sessionId, { state, updatedAt: Date.now() });
-      this.emit(sessionId, live.interrupted ? "turn.interrupted" : "turn.failed", { message });
+      failure = redactSecrets(error instanceof Error ? error.message : String(error), this.config.sensitiveValues);
     } finally {
-      for (const interaction of live.pending.values()) interaction.reject(new Error("Agent turn ended"));
-      live.pending.clear();
-      live.query = null;
-      live.running = false;
-      this.runningCount = Math.max(0, this.runningCount - 1);
-      const sdkId = this.db.getSession(sessionId)?.sdk_session_id;
-      if (keptTitle && sdkId) {
-        live.internalWriteUntil = Date.now() + 3_000;
-        await renameSession(sdkId, keptTitle, { dir: row.project_id }).catch(() => undefined);
+      input.end();
+      if (live.input === input) { live.input = null; live.query = null; live.pump = null; }
+      if (live.tasks.processEnded()) this.emitTasks(sessionId, live);
+      if (live.running) {
+        this.finishTurn(sessionId, live, live.interrupted ? "interrupted" : failure ? "failed" : "completed", failure ? { message: failure } : {});
+      } else if (failure && this.db.getSession(sessionId)) {
+        this.emit(sessionId, "command.error", { message: failure });
       }
-      this.emit(sessionId, "session.metadata", sessionDto(this.db.getSession(sessionId)!));
     }
+  }
+
+  // Mark a turn as started and return a promise that settles when it ends.
+  private beginTurn(sessionId: string, live: LiveSession, payload: Record<string, unknown>, keptTitle: string | null): Promise<void> {
+    live.running = true;
+    live.interrupted = false;
+    this.runningCount += 1;
+    this.db.updateSession(sessionId, { state: "running", updatedAt: Date.now() });
+    this.emit(sessionId, "turn.started", payload);
+    this.emitMetadata(sessionId);
+    return new Promise((resolve) => { live.turn = { done: resolve, keptTitle }; });
+  }
+
+  // Settle the running turn, record how it ended and release whoever waits for it.
+  private finishTurn(sessionId: string, live: LiveSession, outcome: TurnOutcome, payload: Record<string, unknown>): void {
+    if (!live.running) return;
+    const turn = live.turn;
+    live.turn = null;
+    live.running = false;
+    live.interrupted = false;
+    this.runningCount = Math.max(0, this.runningCount - 1);
+    for (const interaction of live.pending.values()) interaction.reject(new Error("Agent turn ended"));
+    live.pending.clear();
+    const row = this.db.getSession(sessionId);
+    if (row) {
+      this.db.updateSession(sessionId, { state: outcome === "completed" ? "idle" : outcome === "interrupted" ? "interrupted" : "error", updatedAt: Date.now() });
+      this.emit(sessionId, outcome === "completed" ? "turn.completed" : outcome === "interrupted" ? "turn.interrupted" : "turn.failed", payload);
+      if (turn?.keptTitle && row.sdk_session_id) {
+        live.internalWriteUntil = Date.now() + 3_000;
+        void renameSession(row.sdk_session_id, turn.keptTitle, { dir: row.project_id }).catch(() => undefined);
+      }
+      this.emitMetadata(sessionId);
+    }
+    turn?.done();
+  }
+
+  // Close the process's input once nothing is left for it to do, so it exits.
+  private closeInputIfIdle(live: LiveSession): void {
+    if (!live.running && live.tasks.liveCount() === 0) live.input?.end();
+  }
+
+  // Stop one background task through the live process.
+  private async stopTask(sessionId: string, taskId: string): Promise<void> {
+    this.requireSession(sessionId);
+    const live = this.sessions.get(sessionId);
+    if (!live?.query || !live.tasks.isLive(taskId)) throw new Error("This task is no longer running");
+    await live.query.stopTask(taskId);
   }
 
   // Forward assistant, user, and tool blocks from the SDK as discrete events.
@@ -317,7 +413,7 @@ export class AgentManager {
     if (live.query?.setPermissionMode) await live.query.setPermissionMode(mode);
     this.db.updateSession(row.id, { permissionMode: mode, updatedAt: Date.now() });
     this.emit(sessionId, "mode.changed", { mode });
-    this.emit(sessionId, "session.metadata", sessionDto(this.db.getSession(sessionId)!));
+    this.emitMetadata(sessionId);
   }
 
   // Switch the session model after checking it against the allowed list.
@@ -328,7 +424,7 @@ export class AgentManager {
     const live = this.live(sessionId);
     if (live.query?.setModel) await live.query.setModel(model);
     this.db.updateSession(row.id, { model, updatedAt: Date.now() });
-    this.emit(sessionId, "session.metadata", sessionDto(this.db.getSession(sessionId)!));
+    this.emitMetadata(sessionId);
   }
 
   // Apply a new reasoning effort level to the session and persist it.
@@ -340,7 +436,7 @@ export class AgentManager {
     }
     this.db.updateSession(row.id, { effortLevel: effort, updatedAt: Date.now() });
     this.emit(sessionId, "effort.changed", { effort });
-    this.emit(sessionId, "session.metadata", sessionDto(this.db.getSession(sessionId)!));
+    this.emitMetadata(sessionId);
   }
 
   // Stop the running turn and settle any pending interactions.
@@ -354,6 +450,7 @@ export class AgentManager {
     live.pending.clear();
     if (!live.query) return;
     try {
+      // The turn ends with an interrupted result; the process and its background tasks live on.
       if (live.query.interrupt) await live.query.interrupt();
       else if (live.query.close) live.query.close();
     } catch {
@@ -373,8 +470,9 @@ export class AgentManager {
     let live = this.sessions.get(sessionId);
     if (!live) {
       live = {
-        seq: 0, events: [], eventBytes: 0, sockets: new Set(), query: null, running: false,
-        pending: new Map(), interrupted: false, internalWriteUntil: 0,
+        seq: 0, events: [], eventBytes: 0, sockets: new Set(), query: null, input: null, pump: null,
+        running: false, turn: null, pending: new Map(), interrupted: false, internalWriteUntil: 0,
+        tasks: new BackgroundTasks(this.config.sensitiveValues), noticeOnly: false,
       };
       this.sessions.set(sessionId, live);
     }
@@ -397,20 +495,31 @@ export class AgentManager {
     return event;
   }
 
+  // Broadcast the session's current metadata.
+  private emitMetadata(sessionId: string): void {
+    const row = this.db.getSession(sessionId);
+    if (row) this.emit(sessionId, "session.metadata", this.decorate(sessionDto(row)));
+  }
+
+  // Broadcast the session's background task list (and the count the sidebar shows).
+  private emitTasks(sessionId: string, live: LiveSession): void {
+    this.emit(sessionId, "tasks.changed", { tasks: live.tasks.list() } satisfies TasksChangedDto);
+    this.emitMetadata(sessionId);
+  }
+
   // Build the current session metadata event without adding it to the buffer.
   private ephemeralMetadata(sessionId: string, live: LiveSession): ServerEvent {
-    return {
-      seq: live.seq,
-      type: "session.metadata",
-      sessionId,
-      payload: sessionDto(this.requireSession(sessionId)),
-      timestamp: Date.now(),
-    };
+    return this.ephemeral(sessionId, live, "session.metadata", this.decorate(sessionDto(this.requireSession(sessionId))));
+  }
+
+  // Build an event that describes current state for one socket, without adding it to the buffer.
+  private ephemeral(sessionId: string, live: LiveSession, type: ServerEventType, payload: unknown): ServerEvent {
+    return { seq: live.seq, type, sessionId, payload, timestamp: Date.now() };
   }
 }
 
-// Build the SDK prompt: the message text, inline images, and paths of attached files.
-async function buildPrompt(text: string, uploads: UploadRecord[]): Promise<AsyncIterable<SDKUserMessage>> {
+// Build the SDK user message: the message text, inline images, and paths of attached files.
+async function buildUserMessage(text: string, uploads: UploadRecord[]): Promise<SDKUserMessage> {
   const images = uploads.filter((upload) => IMAGE_MIMES.has(upload.mime));
   const files = uploads.filter((upload) => !IMAGE_MIMES.has(upload.mime));
   const attachmentText = files.length
@@ -424,13 +533,51 @@ async function buildPrompt(text: string, uploads: UploadRecord[]): Promise<Async
       source: { type: "base64", media_type: image.mime, data: (await readFile(image.storage_path)).toString("base64") },
     });
   }
-  return (async function* (): AsyncGenerator<SDKUserMessage> {
-    yield {
-      type: "user",
-      parent_tool_use_id: null,
-      message: { role: "user", content: blocks as any },
-    };
-  })();
+  return { type: "user", parent_tool_use_id: null, message: { role: "user", content: blocks as any } };
+}
+
+// The prompt stream of a session's Claude process: turns are pushed in as they are sent, and
+// ending it lets the process exit once it has finished what it is doing.
+class InputQueue implements AsyncIterable<SDKUserMessage> {
+  private readonly items: SDKUserMessage[] = [];
+  private wake: (() => void) | null = null;
+  ended = false;
+
+  // Queue one user message for the process.
+  push(message: SDKUserMessage): void {
+    if (this.ended) throw new Error("The Claude process is shutting down. Try again");
+    this.items.push(message);
+    this.wake?.();
+  }
+
+  // Close the stream after anything already queued.
+  end(): void {
+    this.ended = true;
+    this.wake?.();
+  }
+
+  async *[Symbol.asyncIterator](): AsyncGenerator<SDKUserMessage> {
+    while (true) {
+      while (this.items.length) yield this.items.shift()!;
+      if (this.ended) return;
+      await new Promise<void>((resolve) => { this.wake = () => { this.wake = null; resolve(); }; });
+    }
+  }
+}
+
+// End a session's Claude process, and with it any background tasks it still runs.
+function closeProcess(live: LiveSession): void {
+  live.input?.end();
+  try {
+    live.query?.close?.();
+  } catch {
+    // Already gone.
+  }
+}
+
+// Whether an SDK message shows the model producing output, i.e. a turn is under way.
+function startsWork(message: unknown): boolean {
+  return isRecord(message) && (message.type === "assistant" || message.type === "stream_event");
 }
 
 // Coerce raw question input into a bounded list of question DTOs.

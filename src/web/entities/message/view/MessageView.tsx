@@ -1,11 +1,12 @@
 // Renders one chat message: user prompts as right-aligned bubbles, Claude's replies beside the logo.
 import { useState } from "react";
-import { Brain, Check, ChevronDown, CircleAlert, Copy, GitFork, Wrench } from "lucide-react";
+import { Brain, Check, ChevronDown, CircleAlert, Copy, GitFork, Layers, Wrench } from "lucide-react";
 import { Markdown } from "@/shared/ui/Markdown";
 import { Logo } from "@/shared/ui/Logo";
 import { useGlass } from "@/shared/ui/glass";
 import { pretty } from "@/shared/lib/format";
 import type { ContentBlockDto, MessageDto } from "@shared/protocol";
+import { parseTaskNotices } from "../model/notice";
 
 // Render one message with every content block and its hover actions (copy, fork).
 export function MessageView({ message, onFork }: { message: MessageDto; onFork?: () => void }) {
@@ -15,6 +16,14 @@ export function MessageView({ message, onFork }: { message: MessageDto; onFork?:
     {text && <CopyButton value={text} />}
     {onFork && <button className="btn ghost sm fork-button" onClick={onFork} title="Fork from here"><GitFork size={14} />Fork</button>}
   </div>;
+  const notices = message.role === "user" && message.blocks.every((block) => block.type === "text") ? parseTaskNotices(text) : null;
+  // Claude Code telling Claude a background task ended: a status line, not something the reader typed.
+  if (notices) {
+    return <article className="message notice">{notices.map((notice, index) => <p key={index} title={notice.summary}>
+      <Layers size={13} /><span>Background task {notice.status === "killed" ? "stopped" : notice.status}</span>
+      {notice.summary && <em>{notice.summary}</em>}
+    </p>)}</article>;
+  }
   if (message.role === "user") {
     const toolResults = message.blocks.filter((block) => block.type !== "text");
     return <article className="message user">

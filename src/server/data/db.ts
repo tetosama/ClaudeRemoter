@@ -295,6 +295,7 @@ export function sessionDto(row: SessionRecord): SessionDto {
     state: row.state, gitBranch: row.git_branch, parentSessionId: row.parent_session_id,
     parentMessageId: row.parent_message_id, createdAt: row.created_at, updatedAt: row.updated_at,
     archivedAt: row.archived_at ?? null,
+    backgroundTasks: 0,
   };
 }
 
