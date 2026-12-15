@@ -150,6 +150,46 @@ export class AppDatabase {
     return new Map(rows.map((row) => [row.project_id, { count: Number(row.count), lastUpdatedAt: Number(row.last) }]));
   }
 
+  // Every project path that sessions are stored under.
+  projectIds(): string[] {
+    return (this.raw.prepare("SELECT DISTINCT project_id FROM sessions").all() as Array<{ project_id: string }>)
+      .map((row) => row.project_id);
+  }
+
+  // Fold sessions stored under another spelling of a project path (e.g. a different letter
+  // case on macOS) into its canonical path. The same Claude session imported under both
+  // spellings keeps one row: the one that was actually used (not plain idle), else the most
+  // recently updated, else the canonical one. Uploads and forks move to the row that stays.
+  mergeProjectAliases(canonicalOf: Map<string, string>): number {
+    let merged = 0;
+    const rowsOf = this.raw.prepare("SELECT * FROM sessions WHERE project_id = ?");
+    const twinOf = this.raw.prepare("SELECT * FROM sessions WHERE project_id = ? AND sdk_session_id = ?");
+    const moveUploads = this.raw.prepare("UPDATE uploads SET session_id = ? WHERE session_id = ?");
+    const moveForks = this.raw.prepare("UPDATE sessions SET parent_session_id = ? WHERE parent_session_id = ?");
+    const remove = this.raw.prepare("DELETE FROM sessions WHERE id = ?");
+    const rehome = this.raw.prepare("UPDATE sessions SET project_id = ? WHERE id = ?");
+    const used = (row: SessionRecord) => row.state !== "idle";
+    this.raw.transaction(() => {
+      for (const [alias, canonical] of canonicalOf) {
+        if (alias === canonical) continue;
+        for (const row of rowsOf.all(alias) as SessionRecord[]) {
+          const twin = row.sdk_session_id ? twinOf.get(canonical, row.sdk_session_id) as SessionRecord | undefined : undefined;
+          if (twin) {
+            const keepAlias = used(row) !== used(twin) ? used(row) : row.updated_at > twin.updated_at;
+            const [keep, drop] = keepAlias ? [row, twin] : [twin, row];
+            moveUploads.run(keep.id, drop.id);
+            moveForks.run(keep.id, drop.id);
+            remove.run(drop.id);
+            merged += 1;
+            if (keep === twin) continue;
+          }
+          rehome.run(canonical, row.id);
+        }
+      }
+    })();
+    return merged;
+  }
+
   // Create a new not-yet-run session for a project with the chosen defaults.
   createDraftSession(projectId: string, model: string, permissionMode: PermissionMode, effortLevel: EffortLevel = "default"): SessionRecord {
     const now = Date.now();

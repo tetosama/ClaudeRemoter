@@ -1,6 +1,6 @@
 // Builds the project list from Claude transcript folders plus paths referenced by stored sessions.
 import { basename, join } from "node:path";
-import { open, opendir, stat } from "node:fs/promises";
+import { open, opendir, realpath, stat } from "node:fs/promises";
 import type { ProjectDto } from "../../shared/protocol.js";
 import type { AppDatabase } from "./db.js";
 
@@ -15,7 +15,10 @@ export async function listProjects(claudeConfigDir: string, db: AppDatabase): Pr
     for await (const projectEntry of root) {
       if (!projectEntry.isDirectory()) continue;
       const found = await findCwd(join(projectsRoot, projectEntry.name));
-      if (found) transcriptActivity.set(found.cwd, found.updatedAt);
+      if (!found) continue;
+      // Several transcript folders can name one directory in different letter case.
+      const cwd = await canonicalPath(found.cwd);
+      transcriptActivity.set(cwd, Math.max(transcriptActivity.get(cwd) ?? 0, found.updatedAt));
     }
   } catch {
     // A missing or unreadable Claude projects directory yields no transcript-backed projects.
@@ -32,6 +35,19 @@ export async function listProjects(claudeConfigDir: string, db: AppDatabase): Pr
     });
   }
   return projects.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+// The on-disk letter case of a directory path. macOS volumes ignore case, so "~/playground"
+// and "~/Playground" are one folder; the native realpath (unlike the JS realpathSync) returns
+// its real case, which keeps each folder a single project. Only the case is taken from it:
+// following symlinks too would move a project away from the folder its transcripts name.
+export async function canonicalPath(path: string): Promise<string> {
+  try {
+    const real = await realpath(path);
+    return real !== path && real.toLowerCase() === path.toLowerCase() ? real : path;
+  } catch {
+    return path;
+  }
 }
 
 // Shape a freshly registered project path into the DTO returned to the client.

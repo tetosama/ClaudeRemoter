@@ -124,4 +124,39 @@ describe("AppDatabase", () => {
     expect(db.getSession("legacy")?.effort_level).toBe("default");
     db.close();
   });
+  it("folds sessions stored under another spelling of a project path into one row each", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "remoter-db-alias-"));
+    const db = new AppDatabase(join(dir, "test.sqlite3"));
+    const canonical = "/Users/me/Playground/app";
+    const alias = "/Users/me/playground/app";
+    // Imported under both spellings; the alias copy is the one the reader actually ran.
+    const usedAlias = db.importSession({ sdkSessionId: "sdk-used", projectId: alias, model: "model", updatedAt: 100 });
+    const idleCanonical = db.importSession({ sdkSessionId: "sdk-used", projectId: canonical, model: "model", updatedAt: 100 });
+    db.updateSession(usedAlias.id, { state: "interrupted", permissionMode: "acceptEdits" });
+    db.addUpload({ session_id: idleCanonical.id, display_name: "a.txt", storage_path: join(dir, "a.txt"), mime: "text/plain", size: 1, sha256: "x" });
+    // Plain duplicates: the canonical row stays.
+    const idleAlias = db.importSession({ sdkSessionId: "sdk-idle", projectId: alias, model: "model", updatedAt: 50 });
+    const keptCanonical = db.importSession({ sdkSessionId: "sdk-idle", projectId: canonical, model: "model", updatedAt: 50 });
+    // Only under the alias, plus a draft and a fork pointing at a row that goes away.
+    const onlyAlias = db.importSession({ sdkSessionId: "sdk-alone", projectId: alias, model: "model", updatedAt: 10 });
+    const draft = db.createDraftSession(alias, "model", "default");
+    const fork = db.insertFork({
+      sdkSessionId: "sdk-fork", projectId: canonical, model: "model", permissionMode: "default",
+      effortLevel: "default", parentSessionId: idleCanonical.id, parentMessageId: "m", title: "Fork",
+    });
+
+    expect(db.mergeProjectAliases(new Map([[alias, canonical], [canonical, canonical]]))).toBe(2);
+
+    expect(db.projectIds()).toEqual([canonical]);
+    expect(db.getSession(idleCanonical.id)).toBeUndefined();
+    expect(db.getSession(idleAlias.id)).toBeUndefined();
+    expect(db.getSession(usedAlias.id)).toMatchObject({ project_id: canonical, permission_mode: "acceptEdits" });
+    expect(db.getSession(keptCanonical.id)?.project_id).toBe(canonical);
+    expect(db.getSession(onlyAlias.id)?.project_id).toBe(canonical);
+    expect(db.getSession(draft.id)?.project_id).toBe(canonical);
+    expect(db.getSession(fork.id)?.parent_session_id).toBe(usedAlias.id);
+    expect(db.raw.prepare("SELECT session_id FROM uploads").get()).toEqual({ session_id: usedAlias.id });
+    expect(db.listSessions(canonical, 10, 0)).toHaveLength(5);
+    db.close();
+  });
 });

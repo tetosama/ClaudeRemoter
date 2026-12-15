@@ -11,6 +11,7 @@ import chokidar from "chokidar";
 import { AgentManager } from "./session/agent-manager.js";
 import { applyClaudeConfigDirEnv, loadRuntimeConfig, localIpAddresses, preferredLanHost, redactSecrets } from "./infra/config.js";
 import { AppDatabase } from "./data/db.js";
+import { canonicalPath } from "./data/projects.js";
 import { registerRoutes } from "./http/routes.js";
 
 process.umask(0o077);
@@ -40,6 +41,13 @@ await app.register(multipart, {
 });
 
 const db = new AppDatabase(config.databasePath);
+// Older builds could store one folder under several spellings of its path; fold them together.
+{
+  const canonicalOf = new Map<string, string>();
+  for (const projectId of db.projectIds()) canonicalOf.set(projectId, await canonicalPath(projectId));
+  const merged = db.mergeProjectAliases(canonicalOf);
+  if (merged) app.log.info({ merged }, "merged sessions stored under another spelling of their project path");
+}
 const agents = new AgentManager(config, db);
 const allowedOrigins = new Set([
   `http://localhost:${config.port}`,

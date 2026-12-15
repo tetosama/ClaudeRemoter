@@ -19,7 +19,7 @@ import type { RuntimeConfig } from "../infra/config.js";
 import { isPathInside, redactSecrets } from "../infra/config.js";
 import { createSessionToken, verifyPassword, verifySessionToken } from "../infra/auth.js";
 import { AppDatabase, sessionDto, uploadDto } from "../data/db.js";
-import { listProjects, projectDto } from "../data/projects.js";
+import { canonicalPath, listProjects, projectDto } from "../data/projects.js";
 import type { AgentManager } from "../session/agent-manager.js";
 import { configuredModels } from "../session/models.js";
 import { LoginRateLimiter } from "../infra/rate-limit.js";
@@ -134,26 +134,28 @@ export async function registerRoutes(app: FastifyInstance, context: RouteContext
       limit: z.coerce.number().int().min(1).max(100).default(40), offset: z.coerce.number().int().min(0).default(0),
       archived: z.enum(["0", "1"]).default("0"),
     }).parse(request.query);
-    if (query.archived === "1") return context.db.listSessions(params.projectId, query.limit, query.offset, true).map((item) => context.agents.decorate(item));
+    const projectId = await canonicalPath(params.projectId);
+    if (query.archived === "1") return context.db.listSessions(projectId, query.limit, query.offset, true).map((item) => context.agents.decorate(item));
     const models = await configuredModels(context.config.claudeConfigDir);
     const defaultModel = models[0];
     if (!defaultModel) throw new Error("No usable model in settings.json");
-    const sdkSessions = await listSessions({ dir: params.projectId, limit: query.limit, offset: query.offset, includeWorktrees: false });
+    const sdkSessions = await listSessions({ dir: projectId, limit: query.limit, offset: query.offset, includeWorktrees: false });
     for (const item of sdkSessions) {
       context.db.importSession({
-        sdkSessionId: item.sessionId, projectId: params.projectId, title: item.customTitle || item.summary,
+        sdkSessionId: item.sessionId, projectId, title: item.customTitle || item.summary,
         summary: item.summary, model: defaultModel, gitBranch: item.gitBranch,
         createdAt: item.createdAt, updatedAt: item.lastModified,
       });
     }
-    return context.db.listSessions(params.projectId, query.limit, query.offset).map((item) => context.agents.decorate(item));
+    return context.db.listSessions(projectId, query.limit, query.offset).map((item) => context.agents.decorate(item));
   });
 
   app.post("/api/sessions", async (request) => {
     const body = createSessionBody.parse(request.body);
     const models = await configuredModels(context.config.claudeConfigDir);
     if (!models.includes(body.model)) throw new Error("Model is not in the settings.json allowlist");
-    return sessionDto(context.db.createDraftSession(body.projectId, body.model, body.permissionMode, body.effortLevel));
+    const projectId = await canonicalPath(body.projectId);
+    return sessionDto(context.db.createDraftSession(projectId, body.model, body.permissionMode, body.effortLevel));
   });
 
   app.get("/api/sessions/:sessionId", async (request) => {
