@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { ChevronRight, Database, FileText, Gauge, Layers, Square, X } from "lucide-react";
-import { useGlass } from "@/shared/ui/glass";
+import { useEffect, useId, useRef, useState } from "react";
+import { ChevronUp, Database, FileText, Gauge, Layers, Square, X } from "lucide-react";
 import { ComposerTools } from "../widgets/chat/view/ComposerTools";
 import type { Adapter, Snapshot } from "./contract";
 
@@ -76,15 +75,40 @@ function jobStatus(status: string, zh: boolean) {
 function BackgroundJobs({ jobs, zh, disabled, onStop }: {
   jobs: Info["jobs"]; zh: boolean; disabled: boolean; onStop?: (id: string) => void;
 }) {
-  const glass = useGlass<HTMLDivElement>("composer");
+  const [open, setOpen] = useState(false);
+  const container = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
   const title = zh ? "后台任务" : "Background tasks";
-  return <div className="dsh-jobs glass-surface" ref={glass}>
-    <details>
-      <summary>
-        <Layers size={16} aria-hidden />{title}
-        <span className="dsh-job-count">{jobs.length}</span>
-        <ChevronRight size={16} className="tasks-chevron" aria-hidden />
-      </summary>
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: Event) => {
+      if (container.current && !event.composedPath().includes(container.current)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus({preventScroll:true});
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("focusin", dismiss, true);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("focusin", dismiss, true);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  return <div className="dsh-jobs" ref={container}>
+    <button type="button" className="dsh-jobs-toggle" ref={trigger}
+      aria-expanded={open} aria-controls={open ? panelId : undefined}
+      aria-label={title + " (" + jobs.length + ")"} title={title} onClick={() => setOpen(value => !value)}>
+      <Layers size={14} aria-hidden /><span className="dsh-jobs-title">{title}</span>
+      <span className="dsh-job-count">{jobs.length}</span>
+      <ChevronUp size={13} className="tasks-chevron" aria-hidden />
+    </button>
+    {open && <div id={panelId} className="dsh-jobs-panel glass-surface">
+      <div className="dsh-jobs-heading">{title}</div>
       <ul className="scroll" aria-label={title}>
         {jobs.map(job => <li key={job.id}>
           <span className="dsh-job-status" data-job-status={job.status}>{jobStatus(job.status, zh)}</span>
@@ -96,7 +120,7 @@ function BackgroundJobs({ jobs, zh, disabled, onStop }: {
           </button>}
         </li>)}
       </ul>
-    </details>
+    </div>}
   </div>;
 }
 
@@ -277,9 +301,11 @@ export function useDshTools(adapter: Adapter, s: Snapshot, zh: boolean, canSend:
       {info?.question && <QuestionForm key={info.question.id} zh={zh} question={info.question}
         disabled={!enabled || !can("prompt") || !!operation} answer={answers => void run("answer",{ question:info.question!.id, answers })} />}
     </div>
-    {!!info?.jobs.length && <BackgroundJobs jobs={info.jobs} zh={zh} disabled={!enabled || !!operation}
-      onStop={can("abort") ? job => void run("kill", {job}) : undefined} />}
-    {enabled && info?.stats && <SessionStats stats={info.stats} zh={zh} />}
+    <div className="dsh-bar">
+      {enabled && info?.stats && <SessionStats stats={info.stats} zh={zh} />}
+      {!!info?.jobs.length && <BackgroundJobs key={s.id} jobs={info.jobs} zh={zh} disabled={!enabled || !!operation}
+        onStop={can("abort") ? job => void run("kill", {job}) : undefined} />}
+    </div>
   </>;
   const fork = enabled && can("create") && !s.busy && !operation ? (id: string) => {
     const match = /^m-(\d+)$/.exec(id);

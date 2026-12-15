@@ -37,6 +37,8 @@ export const MessageView = memo(function MessageView({ message, onFork, zh = fal
 }) {
   const bubbleGlass = useGlass<HTMLDivElement>("card");
   const text = message.blocks.filter((block) => block.type === "text").map((block) => block.text || "").join("\n\n");
+  const step = message.blocks.length > 0 && message.blocks.every(block =>
+    block.type === "thinking" || block.type === "tool_use" || block.type === "tool_result");
   const actions = <div className="message-actions">
     {text && <CopyButton value={text} />}
     {onFork && <button className="btn ghost sm fork-button" onClick={() => onFork(message.id)} title="Fork from here"><GitFork size={14} />Fork</button>}
@@ -52,13 +54,13 @@ export const MessageView = memo(function MessageView({ message, onFork, zh = fal
   }
   if (message.role === "user") {
     const toolResults = message.blocks.filter((block) => block.type !== "text");
-    return <article className="message user">
+    return <article className="message user" data-step={step || undefined}>
       {toolResults.map((block, index) => <Block key={`${block.type}-${index}`} block={block} />)}
       {text && <div className="bubble glass-surface" ref={bubbleGlass}>{message.blocks[0]?.more ? <PagedText block={message.blocks[0]} initial={text}/> : text}</div>}
       {actions}
     </article>;
   }
-  return <article className="message assistant">
+  return <article className="message assistant" data-step={step || undefined}>
     <div className="avatar"><Logo size={24} /></div>
     <div className="message-body">
       {message.blocks.map((block, index) => <Block key={`${block.type}-${index}`} block={block} />)}

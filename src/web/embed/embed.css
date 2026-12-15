@@ -39,26 +39,67 @@
  .remoter .composer-actions:has(.composer-session-controls) .spacer { flex:0; }
 }
 
-.remoter .dsh-jobs {
-  margin: 6px 0;
-  font-size: 13px;
-  overflow: hidden;
+/* Only live work is a direct child. Completed turns have their own compact fold. */
+.remoter .transcript .column > .message[data-step] {
+  position: relative;
+  margin: 0 0 8px;
 }
-.remoter .dsh-jobs summary {
+.remoter .column > [data-step] :is(.thinking, .tool-card) { margin-bottom: 0; }
+.remoter .column > [data-step] :is(.thinking, .tool-card) + :is(.thinking, .tool-card) { margin-top: 6px; }
+.remoter .column > [data-step] .message-actions { margin-top: 0; }
+.remoter .column > [data-step] .message-actions:not(:has(.reply-tokens)) {
+  position: absolute;
+  inset: 0 0 auto auto;
+}
+.remoter .column > [data-step]:has(.fork-button) :is(summary, .thinking-status) {
+  max-width: calc(100% - 76px);
+}
+.remoter .column > [data-step] .tool-card pre { margin-top: 4px; padding: 9px 12px; }
+
+.remoter .dsh-bar {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 42px;
-  padding: 9px 16px;
+  gap: 6px;
+  container-type: inline-size;
+}
+.remoter .dsh-jobs { flex: none; margin-left: auto; padding-block: 3px; font-size: 13px; }
+.remoter .dsh-jobs-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 8px 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  color: var(--text-2);
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  list-style: none;
-  user-select: none;
 }
-.remoter .dsh-jobs summary::-webkit-details-marker { display: none; }
-.remoter .dsh-jobs summary:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-line); border-radius: var(--r-xl); }
-.remoter .dsh-jobs summary > svg { color: var(--text-2); }
-.remoter .dsh-jobs summary:hover > svg { color: var(--text); }
+.remoter .dsh-jobs-toggle:is(:hover, [aria-expanded=true]) {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+.remoter .dsh-jobs-toggle[aria-expanded=true] .tasks-chevron { transform: rotate(180deg); }
+/* Keep the CSS blur and a dense tint over transcript text. */
+.remoter .dsh-jobs-panel {
+  --glass-opacity: 94%;
+  position: absolute;
+  bottom: calc(100% + 4px);
+  right: 0;
+  width: min(100%, 520px);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  overflow: hidden;
+}
+.remoter .dsh-jobs-heading { padding: 12px 16px 9px; font-weight: 600; }
+@container (max-width: 580px) {
+  .remoter .dsh-jobs-title { display: none; }
+  .remoter .dsh-jobs-toggle { min-height: 32px; gap: 4px; padding-inline: 8px; }
+}
 .remoter .dsh-job-count {
   padding: 0 6px;
   min-width: 20px;
@@ -70,13 +111,11 @@
   color: var(--accent);
   background: var(--accent-soft);
 }
-.remoter .dsh-jobs .tasks-chevron { margin-left: auto; }
-.remoter .dsh-jobs [open] .tasks-chevron { transform: rotate(90deg); }
 .remoter .dsh-jobs ul {
   list-style: none;
   margin: 0;
   padding: 0 16px 4px;
-  max-height: min(23dvh, 192px);
+  max-height: min(32dvh, 260px);
   overscroll-behavior: contain;
 }
 .remoter .dsh-jobs li {
@@ -128,12 +167,6 @@
   .remoter .dsh-job-label { grid-area: 2 / 1; }
   .remoter .dsh-job-stop { grid-area: 1 / 2 / 3; align-self: start; min-height: 32px; }
 }
-/* Leave the composer reachable when a question and the expanded list share a short screen. */
-@media (max-height: 640px) {
-  .remoter .dsh-notices:has(+ .dsh-jobs details[open]) { max-height: 18dvh; }
-  .remoter .dsh-notices:not(:empty) + .dsh-jobs ul { max-height: 14dvh; }
-}
-
 .remoter .dsh-stats {
   display: flex;
   flex-wrap: wrap;

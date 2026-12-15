@@ -85,6 +85,17 @@ export async function verify(out) {
     await page.getByRole("button",{name:"发送",exact:true}).click();
     await page.getByLabel("停止",{exact:true}).click();
     await page.getByLabel("停止中").waitFor();
+    await page.evaluate(()=>window.fixture.patch({stopping:false,messages:[
+      {id:"m-1",role:"assistant",blocks:[{type:"thinking",text:"Summary"}]},
+      {id:"m-2",role:"assistant",blocks:[{type:"tool_use",toolName:"Bash",command:"echo test",toolUseId:"a"}]},
+      {id:"m-3",role:"assistant",blocks:[{type:"tool_result",text:"test",toolUseId:"a"}]},
+    ]}));
+    const steps = page.locator(".column > [data-step]");
+    await steps.last().waitFor();
+    const gaps = await steps.evaluateAll(rows => rows.slice(1).map((row,i) =>
+      row.getBoundingClientRect().top - rows[i].getBoundingClientRect().bottom));
+    assert.equal(gaps.length, 2);
+    assert(gaps.every(gap => gap >= 4 && gap <= 12));
     await page.evaluate(()=>window.fixture.patch({stopping:false,state:"waiting_approval",approval:{
       id:"a",tool:"Test",summary:"Review",digest:"abc",expiresAt:Date.now()-1,state:"expired"}}));
     await page.getByText("审批已过期").waitFor();
@@ -198,15 +209,34 @@ export async function verify(out) {
     await effort.selectOption("high");
     await page.getByRole("radio",{name:"Blue"}).check();
     await page.getByRole("button",{name:"Answer",exact:true}).click();
-    const tray = page.locator(".dsh-jobs.glass-surface");
+    const toggle = page.getByRole("button",{name:"Background tasks (2)"});
+    const tray = page.locator(".dsh-jobs-panel.glass-surface");
     const jobs = tray.locator("ul");
-    const summary = tray.locator("summary");
-    assert.equal(await tray.locator(".dsh-job-count").textContent(), "2");
-    assert.equal(await jobs.isVisible(), false);
-    await summary.click();
-    assert.equal(await jobs.isVisible(), true);
+    assert.equal(await toggle.locator(".dsh-job-count").textContent(), "2");
+    for (const width of [320, 390, 1280]) {
+      await page.setViewportSize({width,height:740});
+      const composer = page.locator(".composer");
+      const before = await composer.boundingBox();
+      const button = await toggle.boundingBox();
+      const stats = await page.locator(".dsh-stats").boundingBox();
+      assert(button.x >= stats.x + stats.width - 1 && button.y < stats.y + stats.height);
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+      await toggle.click();
+      await jobs.waitFor();
+      const panel = await tray.boundingBox();
+      assert(panel.y >= 0 && panel.y + panel.height <= button.y);
+      assert(panel.x >= 0 && panel.x + panel.width <= width);
+      assert.deepEqual(await composer.boundingBox(), before);
+      assert.equal(await jobs.evaluate(el => el.scrollWidth === el.clientWidth), true);
+      await page.keyboard.press("Escape");
+      await tray.waitFor({state:"hidden"});
+      assert(await toggle.evaluate(el => el.matches(":focus")));
+    }
+    await toggle.click();
+    await input.click();
+    await tray.waitFor({state:"hidden"});
+    await toggle.click();
     assert.equal(await tray.locator("button").count(), 1);
-    assert.equal(await jobs.evaluate(el => el.scrollWidth === el.clientWidth), true);
     const radius = el => getComputedStyle(el).borderRadius;
     assert.equal(await tray.evaluate(radius), await page.locator(".composer").evaluate(radius));
     await tray.getByRole("button", {name:"Stop task Test job"}).click();

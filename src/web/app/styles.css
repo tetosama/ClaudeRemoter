@@ -790,13 +790,11 @@ details[open] > summary > .chev { transform: rotate(180deg); }
 }
 .jump-bottom.visible { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
 .jump-bottom.visible:active { transform: translate(-50%, 0) scale(0.94); }
-.composer, .dsh-jobs {
+.composer {
   --glass-opacity: 45%;
   --glass-blur: 12px;
   border-radius: var(--r-xl);
   border: 1px solid var(--border-strong);
-}
-.composer {
   display: flex;
   flex-direction: column;
   gap: 6px;
