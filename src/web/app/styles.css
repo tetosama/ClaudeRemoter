@@ -596,14 +596,24 @@ p { margin: 0; }
 .message:hover .message-actions, .message-actions:focus-within { opacity: 1; }
 @media (hover: none) { .message-actions { opacity: 1; } }
 .fork-button { color: var(--text-3); }
+.reply-tokens {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: 6px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .waiting { display: flex; gap: 5px; height: 26px; align-items: center; }
 .waiting i { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); animation: bounce 1.2s var(--ease-in-out) infinite; }
 .waiting i:nth-child(2) { animation-delay: 0.15s; }
 .waiting i:nth-child(3) { animation-delay: 0.3s; }
 
 /* Thinking, tool calls and folded turn work share the reasoning-pill look. */
-.thinking, .tool-card { margin: 0 0 10px; }
-.thinking > summary, .tool-card > summary, .turn-process > summary {
+.thinking, .tool-card { margin: 0 0 10px; min-width: 0; max-width: 100%; }
+.thinking-status, .thinking > summary, .tool-card > summary, .turn-process > summary {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -627,7 +637,9 @@ p { margin: 0; }
 .chev, .turn-process-chevron { flex: none; transition: transform var(--d) var(--ease-out); }
 details[open] > summary > .chev { transform: rotate(180deg); }
 .turn-process[open] > summary > .turn-process-chevron { transform: rotate(90deg); }
+.thinking-status { cursor: default; }
 .thinking-body {
+  overflow-wrap: anywhere;
   max-height: 320px;
   overflow-y: auto;
   margin: 6px 0 0 15px;
@@ -648,7 +660,7 @@ details[open] > summary > .chev { transform: rotate(180deg); }
   background: color-mix(in srgb, var(--surface) 60%, transparent);
   color: var(--text-2);
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
   font-size: 12px;
   line-height: 1.6;
 }
@@ -690,8 +702,18 @@ details[open] > summary > .chev { transform: rotate(180deg); }
 .markdown .code-copy.done { color: var(--success); }
 .markdown pre { margin: 0; padding: 14px 16px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
 .markdown .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--r-md); }
-.markdown table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
-.markdown th, .markdown td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; }
+/* Let the wrapper scroll before prose wrapping shrinks columns to a single character. */
+.markdown table { border-collapse: collapse; width: 100%; font-size: 13.5px; overflow-wrap: normal; }
+/* Keep a short path together, but wrap long paths inside one code pill. */
+.markdown table :not(pre) > code {
+  display: inline-block;
+  width: max-content;
+  max-width: min(36ch, 60vw);
+  vertical-align: middle;
+  line-height: 1.4;
+  margin: 1px 0;
+}
+.markdown th, .markdown td { min-width: 7em; padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
 .markdown th { background: var(--surface-2); font-weight: 600; }
 .markdown tr:last-child td { border-bottom: 0; }
 .markdown img { max-width: 100%; border-radius: var(--r-md); }
@@ -768,15 +790,17 @@ details[open] > summary > .chev { transform: rotate(180deg); }
 }
 .jump-bottom.visible { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
 .jump-bottom.visible:active { transform: translate(-50%, 0) scale(0.94); }
-.composer {
+.composer, .dsh-jobs {
   --glass-opacity: 45%;
   --glass-blur: 12px;
+  border-radius: var(--r-xl);
+  border: 1px solid var(--border-strong);
+}
+.composer {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 12px 12px 10px;
-  border-radius: var(--r-xl);
-  border: 1px solid var(--border-strong);
   transition: border-color var(--d) ease;
 }
 .composer:focus-within { border-color: color-mix(in srgb, var(--text) 26%, transparent); }

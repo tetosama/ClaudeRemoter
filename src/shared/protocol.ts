@@ -77,13 +77,27 @@ export interface ContentBlockDto {
   type: "text" | "thinking" | "tool_use" | "tool_result" | "image" | "unknown";
   text?: string;
   toolUseId?: string;
+  durationMs?: number;
+  status?: "running" | "done" | "error" | "missing";
+  command?: string;
+  exitCode?: number;
+  more?: string;
   toolName?: string;
   input?: unknown;
   result?: unknown;
   isError?: boolean;
 }
 
+// Per model response. Input includes cache reads and writes, output includes reasoning.
+export interface MessageUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}
+
 export interface MessageDto {
+  usage?: MessageUsage;
   id: string;
   role: "user" | "assistant";
   blocks: ContentBlockDto[];

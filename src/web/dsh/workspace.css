@@ -1,0 +1,35 @@
+.dsh-workbench { display: grid; grid-template-columns: 268px minmax(0,1fr); height: 100%; color: var(--text); }
+.dsh-workbench > aside { display:flex; flex-direction:column; overflow:auto; background:var(--surface); border-right:1px solid var(--border); padding:16px 12px; gap:20px; }
+.dsh-workbench > aside header, .dsh-workbench h3, .dsh-logout { display:flex; align-items:center; gap:9px; }
+.dsh-workbench > aside header span { font-size:11px; color:var(--text-3); }
+.dsh-workbench h3 { justify-content:space-between; font-size:13px; padding:8px; }
+.dsh-workbench h3 button { display:grid; place-items:center; width:30px; height:30px; }
+.dsh-row { width:100%; text-align:left; padding:10px; display:grid; gap:4px; border-radius:12px; font-size:13px; }
+.dsh-row span,.dsh-row small { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+.dsh-row small { color:var(--text-3); }
+.dsh-row:hover,.dsh-row[aria-current=true] { background:var(--surface-3); }
+.dsh-row[aria-current=true] { color:var(--accent); }
+.dsh-logout { margin-top:auto; padding:10px; }
+.dsh-main { display:flex; flex-direction:column; min-width:0; min-height:0; }
+.dsh-main .remoter { flex:1; }
+.dsh-empty { margin:auto; text-align:center; max-width:28rem; display:grid; gap:16px; justify-items:center; padding:24px; }
+.dsh-empty code { font-size:19px; letter-spacing:3px; }
+.dsh-empty button, .dsh-backdrop button, .dsh-backdrop select { background:var(--surface-3); padding:10px 16px; border-radius:12px; margin:4px; }
+.dsh-backdrop { position:fixed; display:grid; inset:0; background:#0004; place-items:center; z-index:20; }
+.dsh-backdrop form { display:grid; gap:14px; padding:24px; border-radius:20px; background:var(--bg); }
+.dsh-drawer { display:none; }
+@media(max-width:760px) {
+ .dsh-workbench { display:flex; }
+ .dsh-main { flex:1; }
+ .dsh-workbench > aside { display:none; }
+ .dsh-workbench.is-open > aside { display:flex; position:fixed; inset:42px auto 0 0; width:min(300px,92vw); background:var(--bg); z-index:15; }
+ .dsh-drawer { display:grid; place-items:center; width:42px; height:42px; flex:none; }
+}
+
+.dsh-workbench h3 span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dsh-entry { position:relative; min-width:0; }
+.dsh-entry .dsh-row { padding-right:34px; }
+.dsh-more { position:absolute; top:10px; right:6px; width:26px; height:28px; color:var(--text-3); }
+.dsh-options { display:grid; background:var(--surface-3); border-radius:12px; border:1px solid var(--border); padding:5px; margin:3px 4px 7px 16px; }
+.dsh-options button { padding:7px 10px; font-size:13px; text-align:left; border-radius:8px; }
+.dsh-options button:hover,.dsh-options button:focus-visible { background:var(--surface); }

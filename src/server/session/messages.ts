@@ -1,6 +1,18 @@
 // Converts raw Claude SDK messages into redacted, client-facing DTOs.
-import type { ContentBlockDto, MessageDto } from "../../shared/protocol.js";
+import type { ContentBlockDto, MessageDto, MessageUsage } from "../../shared/protocol.js";
 import { redactSecrets } from "../infra/config.js";
+
+// Claude reports cache reads and writes separately from uncached input.
+function replyUsage(value: unknown): MessageUsage | undefined {
+  if (!isRecord(value)) return;
+  const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  const {input_tokens: input, output_tokens: output, cache_read_input_tokens: read, cache_creation_input_tokens: write} = value;
+  if (!count(input) || !count(output) || (read != null && !count(read)) || (write != null && !count(write))) return;
+  const inputTokens = input + (read ?? 0) + (write ?? 0);
+  if (!count(inputTokens + output)) return;
+  return {inputTokens, outputTokens: output,
+    ...(read != null && {cacheReadTokens: read}), ...(write != null && {cacheWriteTokens: write})};
+}
 
 // Normalize a transcript entry into a message DTO, skipping anything that is not a message.
 export function normalizeTranscriptMessage(value: unknown, sensitiveValues: readonly string[] = []): MessageDto | null {
@@ -10,7 +22,9 @@ export function normalizeTranscriptMessage(value: unknown, sensitiveValues: read
   if (role !== "user" && role !== "assistant") return null;
   const message = isRecord(value.message) ? value.message : value;
   const content = Array.isArray(message.content) ? message.content : typeof message.content === "string" ? message.content : [];
+  const usage = role === "assistant" ? replyUsage(message.usage) : undefined;
   return {
+    ...(usage && {usage}),
     id: typeof value.uuid === "string" ? value.uuid : typeof message.id === "string" ? message.id : cryptoId(value),
     role,
     blocks: normalizeContent(content, sensitiveValues),

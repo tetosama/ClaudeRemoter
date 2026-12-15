@@ -16,7 +16,15 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "test:e2e:server": "tsx scripts/e2e-server.ts",
-    "smoke:real": "tsx scripts/real-smoke.ts"
+    "smoke:real": "tsx scripts/real-smoke.ts",
+    "build:embed": "vite build --config vite.embed.config.ts && node scripts/embed.mjs manifest",
+    "test:embed": "node scripts/embed.mjs test",
+    "publish:embed": "node scripts/embed.mjs publish",
+    "update:embed": "node scripts/embed.mjs update",
+    "rollback:embed": "node scripts/embed.mjs rollback",
+    "install:dsh": "node scripts/install-dsh.mjs",
+    "start:dsh": "npm run build && CLAUDE_REMOTER_BACKEND=dsh NODE_ENV=production node dist/src/server/index.js",
+    "setup:dsh": "tsx scripts/setup.ts --dsh"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.247",

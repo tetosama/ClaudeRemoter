@@ -6,6 +6,8 @@ import { access, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { constants, existsSync } from "node:fs";
 
 export interface StoredConfig {
+  backend?: 'claude' | 'dsh';
+  harnessHome?: string;
   host: string;
   port: number;
   /** Absolute path of the Claude Code command to run, e.g. `claude` or a wrapper such as `claude-work`. */
@@ -125,9 +127,17 @@ export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
     ]);
     const parsedConfig = JSON.parse(configRaw) as Partial<StoredConfig>;
     const config = { ...parsedConfig } as StoredConfig;
+    const backend = process.env.CLAUDE_REMOTER_BACKEND ?? config.backend ?? "claude";
+    if (backend !== "claude" && backend !== "dsh") throw Error("Unknown backend");
+    config.backend = backend;
+    if (backend === "dsh" && process.env.CLAUDE_REMOTER_PORT) config.port = Number(process.env.CLAUDE_REMOTER_PORT);
     const auth = JSON.parse(authRaw) as StoredAuth;
     validateStoredConfig(config, auth);
-    const projectRoot = await realpath(config.projectRoot);
+    const projectRoot = backend === "dsh" ? dataDir : await realpath(config.projectRoot);
+    if (backend === "dsh") {
+      return { ...config, host: "127.0.0.1", auth, dataDir, projectRoot, sensitiveValues: [auth.sessionSecret],
+        databasePath: "", uploadDir: "", logDir: "", claudeConfigDir: "" };
+    }
     await access(config.claudePath, constants.X_OK);
     await mkdir(join(dataDir, "uploads"), { recursive: true, mode: 0o700 });
     await mkdir(join(dataDir, "logs"), { recursive: true, mode: 0o700 });
@@ -154,7 +164,7 @@ export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
 function validateStoredConfig(config: StoredConfig, auth: StoredAuth): void {
   if (!config || typeof config !== "object") throw new Error("Invalid config.json");
   if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) throw new Error("Invalid port");
-  for (const value of [config.claudePath, config.projectRoot]) {
+  for (const value of (config.backend === "dsh" ? [config.projectRoot] : [config.claudePath, config.projectRoot])) {
     if (!value || !resolve(value).startsWith("/")) throw new Error("Config paths must be absolute");
   }
   if (config.claudeConfigDir !== undefined && (typeof config.claudeConfigDir !== "string" || !config.claudeConfigDir.startsWith("/"))) {

@@ -1,0 +1,154 @@
+.remoter { height: 100%; min-height: 0; isolation: isolate; }
+.remoter .chat-layout { height: 100%; grid-template-columns: minmax(0, 1fr); }
+.remoter .chat-header { display: flex; grid-area: header; border-bottom: 1px solid var(--border-subtle, var(--border)); }
+.remoter .chat-column { grid-template-areas: "header" "transcript" "composer"; grid-template-rows: auto minmax(0, 1fr) auto; }
+.remoter .chat-header > div, .remoter .chat-header .eyebrow { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.remoter .load-older { display: flex; height: auto; position: static; justify-content: center; padding-block: 8px; color: var(--accent); }
+.remoter .transcript { overflow-anchor: none; scroll-behavior: auto; }
+.remoter .composer-actions { display: flex; }
+.remoter .composer-wrap .disclaimer { display: block; line-height: 1.45; white-space: normal; }
+.remoter .permission-card { overflow-wrap: anywhere; }
+.remoter .permission-card pre { white-space: pre-wrap; }
+.remoter button:disabled { opacity: .46; }
+@media (max-width:760px) {
+  .remoter .chat-header { gap: 8px; padding: 10px 14px; }
+  .remoter .column { padding: 0 12px; }
+  .remoter .composer-wrap { padding: 4px 0 10px; }
+  .remoter .composer textarea { font-size: 16px; }
+}
+
+.remoter .composer-actions .spacer { flex: 1; display:block; }
+.remoter .composer:has(textarea:focus) .composer-actions { display: contents; }
+.remoter .char-count { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+@media (min-width: 761px) {
+  .remoter .chat-header { padding-inline-start: calc(24px + var(--remoter-header-inset, 0px)); }
+  .remoter .composer:has(textarea:focus) .composer-actions { display: flex; }
+}
+
+.remoter .select-pill:has(select:disabled) { opacity: .6; }
+.remoter .dsh-notices { max-height: min(35dvh, 280px); overflow: auto; font-size: 13px; }
+.remoter .dsh-notices:not(:empty) { padding-block: 6px; }
+.remoter .dsh-notices button { padding: 5px 10px; color: var(--accent); }
+.remoter .dsh-question fieldset { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 14px; padding: 12px; }
+.remoter .dsh-question label { display:flex; align-items:center; gap:8px; }
+.remoter .dsh-question input:not([type]) { background: var(--surface-2); padding: 8px; border-radius: 8px; }
+.remoter .dsh-notices [role=alert] { color: var(--danger); }
+.remoter .upload-chip img { max-width:36px; max-height:36px; }
+@media(max-width:760px) {
+ .remoter .composer-actions:has(.composer-session-controls) .char-count { display:none; }
+ .remoter .composer-actions:has(.composer-session-controls) .spacer { flex:0; }
+}
+
+.remoter .dsh-jobs {
+  margin: 6px 0;
+  font-size: 13px;
+  overflow: hidden;
+}
+.remoter .dsh-jobs summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 9px 16px;
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.remoter .dsh-jobs summary::-webkit-details-marker { display: none; }
+.remoter .dsh-jobs summary:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-line); border-radius: var(--r-xl); }
+.remoter .dsh-jobs summary > svg { color: var(--text-2); }
+.remoter .dsh-jobs summary:hover > svg { color: var(--text); }
+.remoter .dsh-job-count {
+  padding: 0 6px;
+  min-width: 20px;
+  border-radius: 999px;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.remoter .dsh-jobs .tasks-chevron { margin-left: auto; }
+.remoter .dsh-jobs [open] .tasks-chevron { transform: rotate(90deg); }
+.remoter .dsh-jobs ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 16px 4px;
+  max-height: min(23dvh, 192px);
+  overscroll-behavior: contain;
+}
+.remoter .dsh-jobs li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.remoter .dsh-job-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.remoter .dsh-job-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.remoter [data-job-status="running"] { color: var(--success); }
+.remoter [data-job-status="stopping"] { color: var(--warning); }
+.remoter [data-job-status="failed"] { color: var(--danger); }
+.remoter .dsh-job-label { overflow-wrap: anywhere; white-space: pre-wrap; }
+.remoter .dsh-job-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 45%, transparent);
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.remoter .dsh-job-stop:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
+/* Align labels across rows even when the translated status lengths differ. */
+@media (min-width: 521px) {
+  .remoter .dsh-jobs ul { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
+  .remoter .dsh-jobs li { grid-column: 1 / -1; grid-template-columns: subgrid; }
+}
+@media (max-width: 520px) {
+  .remoter .dsh-jobs li { grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; }
+  .remoter .dsh-job-label { grid-area: 2 / 1; }
+  .remoter .dsh-job-stop { grid-area: 1 / 2 / 3; align-self: start; min-height: 32px; }
+}
+/* Leave the composer reachable when a question and the expanded list share a short screen. */
+@media (max-height: 640px) {
+  .remoter .dsh-notices:has(+ .dsh-jobs details[open]) { max-height: 18dvh; }
+  .remoter .dsh-notices:not(:empty) + .dsh-jobs ul { max-height: 14dvh; }
+}
+
+.remoter .dsh-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 22px;
+  padding: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+.remoter .dsh-stats > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+@media (max-width: 520px) {
+  .remoter .dsh-stats { gap: 2px 12px; font-size: 11px; padding-inline: 3px; }
+  .remoter .dsh-stats > span { gap: 4px; }
+}
+
+.remoter .tool-card pre { max-height: 22rem; }

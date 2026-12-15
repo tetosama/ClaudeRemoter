@@ -57,7 +57,8 @@ function foldTurn(replies: MessageDto[]): TranscriptItem[] {
     const kept: ContentBlockDto[] = [];
     const folded: ContentBlockDto[] = [];
     message.blocks.forEach((block, blockIndex) => (isFinal(messageIndex, blockIndex, block) ? kept : folded).push(block));
-    if (folded.length) process.push(kept.length ? { ...message, blocks: folded } : message);
+    // When a response is split, show its usage only beside the final answer.
+    if (folded.length) process.push(kept.length ? { ...message, blocks: folded, usage: undefined } : message);
     if (kept.length) final.push(folded.length ? { ...message, blocks: kept } : message);
   });
 

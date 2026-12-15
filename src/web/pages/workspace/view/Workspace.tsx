@@ -279,7 +279,10 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
         ) : <Welcome project={selectedProject} onCreate={createSession} onAddProject={() => setDirectoryOpen(true)} />}
       </section>
       {directoryOpen && <DirectoryPicker onClose={() => setDirectoryOpen(false)} onAdded={async (project) => {
-        setDirectoryOpen(false); await refreshProjects(); setProjectId(project.id);
+        setDirectoryOpen(false);
+        // The server discovers a new directory only after its first session is saved.
+        setProjects(current => current.some(item => item.id === project.id) ? current : [project, ...current]);
+        setProjectId(project.id);
       }} />}
     </main>
   );

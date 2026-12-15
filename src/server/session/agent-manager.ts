@@ -27,6 +27,8 @@ import { normalizeTranscriptMessage, sdkSessionId, streamDeltaFromSdkMessage } f
 
 const MAX_BUFFER_EVENTS = 2_000;
 const MAX_BUFFER_BYTES = 2 * 1024 * 1024;
+// How long a stopped turn may take to report that it ended before its process is ended instead.
+const STOP_GRACE_MS = 8_000;
 
 interface PendingInteraction {
   id: string;
@@ -55,11 +57,13 @@ interface LiveSession {
   turn: Turn | null;
   pending: Map<string, PendingInteraction>;
   interrupted: boolean;
+  // Ends the process if a stopped turn never reports that it ended.
+  stopTimer: ReturnType<typeof setTimeout> | null;
   internalWriteUntil: number;
   tasks: BackgroundTasks;
-  // A task notice came in and the model has not answered since. The CLI closes a notice it
-  // only reports (such as tasks left unfinished when a session is resumed) with a result of
-  // its own; that result must not end the user's turn, which is still to come.
+  // A notice came in for a task this process is not running (one left unfinished when the
+  // session was resumed) and the model has not answered since. The CLI closes such a notice
+  // with a result of its own; that result must not end the user's turn, which is still to come.
   noticeOnly: boolean;
 }
 
@@ -70,7 +74,11 @@ export class AgentManager {
   private runningCount = 0;
 
   // Create the manager around the runtime configuration and shared database.
-  constructor(private readonly config: RuntimeConfig, private readonly db: AppDatabase) {}
+  constructor(
+    private readonly config: RuntimeConfig,
+    private readonly db: AppDatabase,
+    private readonly stopGraceMs = STOP_GRACE_MS,
+  ) {}
 
   // Attach a websocket to a session and replay any buffered events it missed.
   connect(sessionId: string, socket: WebSocket, lastSeq = 0): () => void {
@@ -235,6 +243,9 @@ export class AgentManager {
   // Read the process's output for as long as it runs: turns, tool blocks and background tasks.
   private async pump(sessionId: string, live: LiveSession, agentQuery: any, input: InputQueue): Promise<void> {
     let failure: string | null = null;
+    // The last turn was stopped by the user: the SDK then reports that turn's error result
+    // once more when the process exits, which is not a failure worth showing.
+    let stoppedLast = false;
     try {
       for await (const message of agentQuery) {
         live.internalWriteUntil = Date.now() + 3_000;
@@ -245,17 +256,23 @@ export class AgentManager {
           this.db.updateSession(sessionId, { sdkSessionId: discoveredId, updatedAt: Date.now() });
           this.emitMetadata(sessionId);
         }
-        if (startsWork(message)) live.noticeOnly = false;
-        else if (isRecord(message) && message.type === "system" && message.subtype === "task_notification") live.noticeOnly = true;
+        if (startsWork(message)) { live.noticeOnly = false; stoppedLast = false; }
+        // A task this process runs also reports how it ended (a stopped turn's command does so
+        // right before the turn's own result); only a task it does not know is a bare notice.
+        else if (isRecord(message) && message.type === "system" && message.subtype === "task_notification"
+          && !live.tasks.isLive(String(message.task_id))) live.noticeOnly = true;
         // Claude answering on its own: a background task finished and it reports on it.
         if (!live.running && startsWork(message)) void this.beginTurn(sessionId, live, { text: "", uploadIds: [], trigger: "background_task" }, null);
         const delta = streamDeltaFromSdkMessage(message);
         if (delta) this.emit(sessionId, "assistant.delta", { text: delta });
         this.forwardStructuredMessage(sessionId, message);
         if (live.tasks.apply(message)) this.emitTasks(sessionId, live);
-        if (isRecord(message) && message.type === "result" && live.noticeOnly) {
+        // A stopped turn always ends at the next result, whatever notices came before it.
+        if (isRecord(message) && message.type === "result" && live.noticeOnly && !live.interrupted) {
           live.noticeOnly = false;
         } else if (isRecord(message) && message.type === "result") {
+          live.noticeOnly = false;
+          if (live.running) stoppedLast = live.interrupted;
           this.finishTurn(sessionId, live, live.interrupted ? "interrupted" : "completed", {
             subtype: message.subtype,
             stopReason: message.stop_reason,
@@ -274,7 +291,7 @@ export class AgentManager {
       if (live.tasks.processEnded()) this.emitTasks(sessionId, live);
       if (live.running) {
         this.finishTurn(sessionId, live, live.interrupted ? "interrupted" : failure ? "failed" : "completed", failure ? { message: failure } : {});
-      } else if (failure && this.db.getSession(sessionId)) {
+      } else if (failure && !input.killed && !stoppedLast && this.db.getSession(sessionId)) {
         this.emit(sessionId, "command.error", { message: failure });
       }
     }
@@ -298,6 +315,8 @@ export class AgentManager {
     live.turn = null;
     live.running = false;
     live.interrupted = false;
+    if (live.stopTimer) clearTimeout(live.stopTimer);
+    live.stopTimer = null;
     this.runningCount = Math.max(0, this.runningCount - 1);
     for (const interaction of live.pending.values()) interaction.reject(new Error("Agent turn ended"));
     live.pending.clear();
@@ -449,13 +468,29 @@ export class AgentManager {
     }
     live.pending.clear();
     if (!live.query) return;
+    // The turn normally ends with a result right after the interrupt. If none comes (the
+    // process hangs or never answers), end the process so the session is not left running.
+    if (!live.stopTimer) {
+      live.stopTimer = setTimeout(() => this.forceStop(sessionId, live), this.stopGraceMs);
+      // Never keep the server alive at shutdown just for this.
+      live.stopTimer.unref();
+    }
     try {
-      // The turn ends with an interrupted result; the process and its background tasks live on.
-      if (live.query.interrupt) await live.query.interrupt();
+      // Also drop what is queued to run next (such as the notice of a background task that
+      // finished meanwhile), or Claude would start a new turn the moment this one stops.
+      if (live.query.interrupt) await live.query.interrupt({ cancelQueued: true });
       else if (live.query.close) live.query.close();
     } catch {
       // The query may already be exiting.
     }
+  }
+
+  // A stopped turn did not end in time: end its process and release the session.
+  private forceStop(sessionId: string, live: LiveSession): void {
+    live.stopTimer = null;
+    if (!live.running || !live.interrupted) return;
+    closeProcess(live);
+    this.finishTurn(sessionId, live, "interrupted", { forced: true });
   }
 
   // Return the session row or throw when it does not exist.
@@ -471,7 +506,7 @@ export class AgentManager {
     if (!live) {
       live = {
         seq: 0, events: [], eventBytes: 0, sockets: new Set(), query: null, input: null, pump: null,
-        running: false, turn: null, pending: new Map(), interrupted: false, internalWriteUntil: 0,
+        running: false, turn: null, pending: new Map(), interrupted: false, stopTimer: null, internalWriteUntil: 0,
         tasks: new BackgroundTasks(this.config.sensitiveValues), noticeOnly: false,
       };
       this.sessions.set(sessionId, live);
@@ -542,6 +577,8 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
   private readonly items: SDKUserMessage[] = [];
   private wake: (() => void) | null = null;
   ended = false;
+  // The process was ended on purpose, so its exit is not an error to report.
+  killed = false;
 
   // Queue one user message for the process.
   push(message: SDKUserMessage): void {
@@ -567,6 +604,7 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
 
 // End a session's Claude process, and with it any background tasks it still runs.
 function closeProcess(live: LiveSession): void {
+  if (live.input) live.input.killed = true;
   live.input?.end();
   try {
     live.query?.close?.();
@@ -575,9 +613,11 @@ function closeProcess(live: LiveSession): void {
   }
 }
 
-// Whether an SDK message shows the model producing output, i.e. a turn is under way.
+// Whether an SDK message shows the main model producing output, i.e. a turn is under way.
+// A background subagent's messages (they name the tool call that started it) do not count:
+// it keeps working after the turn that launched it has ended.
 function startsWork(message: unknown): boolean {
-  return isRecord(message) && (message.type === "assistant" || message.type === "stream_event");
+  return isRecord(message) && (message.type === "assistant" || message.type === "stream_event") && !message.parent_tool_use_id;
 }
 
 // Coerce raw question input into a bounded list of question DTOs.

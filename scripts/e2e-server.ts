@@ -1,12 +1,20 @@
-import { rm } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-const dataDir = "/tmp/claude-remoter-e2e";
-await rm(dataDir, { recursive: true, force: true });
+const dataDir = await mkdtemp(join(tmpdir(), "claude-remoter-e2e-"));
+process.on("exit", () => rmSync(dataDir, {recursive:true,force:true}));
+const project = join(dataDir, "tmp");
+await mkdir(project);
+await writeFile(join(dataDir, "settings.json"), JSON.stringify({ model: "claude-test" }));
+process.env.CLAUDE_REMOTER_CLAUDE_CONFIG_DIR = dataDir;
+process.env.CLAUDE_COMMAND = process.execPath;
 process.env.CLAUDE_REMOTER_DATA_DIR = dataDir;
 process.env.CLAUDE_REMOTER_PASSWORD = "playwright-test-password";
 process.env.CLAUDE_REMOTER_PORT = "9443";
 process.env.CLAUDE_REMOTER_HOST = "127.0.0.1";
-process.env.CLAUDE_REMOTER_PROJECT_ROOT = "/tmp";
+process.env.CLAUDE_REMOTER_PROJECT_ROOT = project;
 process.env.NODE_ENV = "development";
 await import("./setup.js");
 await import("../src/server/index.js");

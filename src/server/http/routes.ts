@@ -1,3 +1,4 @@
+import { authenticated, assertOrigin, registerAccess } from "./access.js";
 // HTTP and websocket endpoints: authentication, projects, sessions, messages, and uploads.
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createReadStream } from "node:fs";
@@ -17,17 +18,13 @@ import {
 } from "../../shared/protocol.js";
 import type { RuntimeConfig } from "../infra/config.js";
 import { isPathInside, redactSecrets } from "../infra/config.js";
-import { createSessionToken, verifyPassword, verifySessionToken } from "../infra/auth.js";
 import { AppDatabase, sessionDto, uploadDto } from "../data/db.js";
 import { canonicalPath, listProjects, projectDto } from "../data/projects.js";
 import type { AgentManager } from "../session/agent-manager.js";
 import { configuredModels } from "../session/models.js";
-import { LoginRateLimiter } from "../infra/rate-limit.js";
 import { normalizeTranscriptMessage } from "../session/messages.js";
 import { MAX_FILE_BYTES, MAX_TURN_UPLOAD_BYTES, openUpload, saveUpload } from "../data/uploads.js";
 
-const SESSION_COOKIE = "ccr_session";
-const loginBody = z.object({ password: z.string().min(1).max(256) });
 const projectBody = z.object({ path: z.string().min(1).max(4096) });
 const createSessionBody = z.object({
   projectId: z.string().min(1).max(4096), model: z.string().min(1).max(256), permissionMode: z.enum(PERMISSION_MODES),
@@ -59,38 +56,7 @@ export interface RouteContext {
 
 // Register every authenticated REST endpoint and the live session websocket.
 export async function registerRoutes(app: FastifyInstance, context: RouteContext): Promise<void> {
-  const limiter = new LoginRateLimiter();
-
-  app.get("/health", async () => ({ status: "ok" }));
-  app.get("/api/auth/status", async (request) => ({ authenticated: authenticated(request, context.config) }));
-
-  app.post("/api/auth/login", async (request, reply) => {
-    assertOrigin(request, context.allowedOrigins);
-    const ip = request.ip;
-    if (!limiter.allowed(ip)) return reply.code(429).send({ error: "Too many login attempts. Try again shortly." } satisfies ApiErrorBody);
-    const body = loginBody.parse(request.body);
-    if (!await verifyPassword(body.password, context.config.auth)) {
-      limiter.fail(ip);
-      return reply.code(401).send({ error: "Incorrect password" } satisfies ApiErrorBody);
-    }
-    limiter.clear(ip);
-    reply.setCookie(SESSION_COOKIE, createSessionToken(context.config.auth), {
-      path: "/", httpOnly: true, secure: false, sameSite: "strict", maxAge: 7 * 24 * 60 * 60,
-    });
-    return { ok: true };
-  });
-
-  app.post("/api/auth/logout", async (request, reply) => {
-    assertOrigin(request, context.allowedOrigins);
-    reply.clearCookie(SESSION_COOKIE, { path: "/", secure: false, sameSite: "strict" });
-    return { ok: true };
-  });
-
-  app.addHook("onRequest", async (request, reply) => {
-    if (!request.url.startsWith("/api/") || request.url.startsWith("/api/auth/")) return;
-    if (!authenticated(request, context.config)) return reply.code(401).send({ error: "Log in first" } satisfies ApiErrorBody);
-    if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) assertOrigin(request, context.allowedOrigins);
-  });
+  registerAccess(app, context);
 
   app.get("/api/config", async () => ({
     models: await configuredModels(context.config.claudeConfigDir),
@@ -279,17 +245,6 @@ export async function registerRoutes(app: FastifyInstance, context: RouteContext
       socket.close(1008, "Unauthorized");
     }
   });
-}
-
-// Check the session cookie against the configured signing secret.
-function authenticated(request: FastifyRequest, config: RuntimeConfig): boolean {
-  return verifySessionToken(request.cookies[SESSION_COOKIE], config.auth);
-}
-
-// Require the request's Origin header to match one of the trusted, allowed origins.
-function assertOrigin(request: FastifyRequest, allowed: Set<string>): void {
-  const origin = request.headers.origin;
-  if (!origin || !allowed.has(origin)) throw new Error("Untrusted request origin");
 }
 
 // Parse and validate the sessionId path parameter.

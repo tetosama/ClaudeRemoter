@@ -41,11 +41,14 @@ try {
 
 const defaultPort = Number(process.env.CLAUDE_REMOTER_PORT || previous.port || 8443);
 const port = await readPort(defaultPort);
-const claudePath = await readClaudeCommand();
-const claudeConfigDir = await readClaudeConfigDir(claudePath);
+const backend = process.argv.includes("--dsh") ? "dsh" : process.env.CLAUDE_REMOTER_BACKEND ?? previous.backend ?? "claude";
+if (backend !== "claude" && backend !== "dsh") throw new Error("Choose claude or dsh");
+const claudePath = backend === "dsh" ? previous.claudePath ?? "" : await readClaudeCommand();
+const claudeConfigDir = backend === "dsh" ? previous.claudeConfigDir : await readClaudeConfigDir(claudePath);
 
 const config: StoredConfig = {
-  host: process.env.CLAUDE_REMOTER_HOST || previous.host || "0.0.0.0",
+  backend, harnessHome: process.env.CHATOCV_HOME ?? previous.harnessHome,
+  host: backend === "dsh" ? "127.0.0.1" : process.env.CLAUDE_REMOTER_HOST || previous.host || "0.0.0.0",
   port,
   claudePath,
   claudeConfigDir,
@@ -55,8 +58,8 @@ const config: StoredConfig = {
 };
 await writePrivateJson(configPath, config);
 
-const displayHost = preferredLanHost(localHostname, localIpAddresses());
-process.stdout.write(`\nClaude command: ${claudePath}\nClaude config dir: ${claudeConfigDir}\n`);
+const displayHost = backend === "dsh" ? "127.0.0.1" : preferredLanHost(localHostname, localIpAddresses());
+if (backend === "claude") process.stdout.write(`\nClaude command: ${claudePath}\nClaude config dir: ${claudeConfigDir}\n`);
 process.stdout.write(`\nSetup complete.\nOpen: http://${displayHost}:${config.port}\n`);
 process.stdout.write("Run npm start, then open that address from a browser on your LAN.\n");
 

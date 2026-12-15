@@ -16,7 +16,7 @@ test("authenticates, adds a project, and creates a session", async ({ page }) =>
   if ((page.viewportSize()?.width ?? 1024) < 760) {
     await page.getByRole("button", { name: "Open navigation" }).click();
   }
-  await page.getByRole("button", { name: "Add project" }).click();
+  await page.getByRole("button", { name: "Add project", exact: true }).click();
   const directoryDialog = page.getByRole("dialog", { name: "Select project directory" });
   await expect(directoryDialog).toBeVisible();
   await expect(directoryDialog.locator(".path-input input")).not.toHaveValue("");
@@ -29,12 +29,12 @@ test("authenticates, adds a project, and creates a session", async ({ page }) =>
   await expect(page.getByLabel("Message to Claude")).toBeVisible();
   await expect(page.locator(".chat-header select")).toHaveCount(0);
   await expect(page.locator(".composer-session-controls").getByLabel("Model")).toBeVisible();
-  await expect(page.locator(".composer-session-controls").getByLabel("Mode")).toBeVisible();
+  await expect(page.locator(".composer-session-controls").getByLabel("Mode", {exact:true})).toBeVisible();
   await expect(page.locator(".composer-session-controls").getByLabel("Effort")).toBeVisible();
   await expect(page.locator(".connection.open")).toBeVisible();
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByLabel("Mode").selectOption("bypassPermissions");
-  await expect(page.getByLabel("Mode")).toHaveValue("bypassPermissions");
+  await page.getByLabel("Mode", {exact:true}).selectOption("bypassPermissions");
+  await expect(page.getByLabel("Mode", {exact:true})).toHaveValue("bypassPermissions");
   await page.getByLabel("Effort").selectOption("medium");
   await expect(page.getByLabel("Effort")).toHaveValue("medium");
   await page.locator(".attach-button input").setInputFiles([

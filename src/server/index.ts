@@ -8,16 +8,12 @@ import multipart from "@fastify/multipart";
 import websocket from "@fastify/websocket";
 import fastifyStatic from "@fastify/static";
 import chokidar from "chokidar";
-import { AgentManager } from "./session/agent-manager.js";
 import { applyClaudeConfigDirEnv, loadRuntimeConfig, localIpAddresses, preferredLanHost, redactSecrets } from "./infra/config.js";
-import { AppDatabase } from "./data/db.js";
-import { canonicalPath } from "./data/projects.js";
-import { registerRoutes } from "./http/routes.js";
 
 process.umask(0o077);
 
 const config = await loadRuntimeConfig();
-applyClaudeConfigDirEnv(config.claudeConfigDir);
+if (config.backend !== "dsh") applyClaudeConfigDirEnv(config.claudeConfigDir);
 const app = Fastify({
   logger: {
     level: process.env.LOG_LEVEL || "info",
@@ -40,15 +36,6 @@ await app.register(multipart, {
   limits: { fileSize: 25 * 1024 * 1024, files: 1, fields: 4, parts: 5 },
 });
 
-const db = new AppDatabase(config.databasePath);
-// Older builds could store one folder under several spellings of its path; fold them together.
-{
-  const canonicalOf = new Map<string, string>();
-  for (const projectId of db.projectIds()) canonicalOf.set(projectId, await canonicalPath(projectId));
-  const merged = db.mergeProjectAliases(canonicalOf);
-  if (merged) app.log.info({ merged }, "merged sessions stored under another spelling of their project path");
-}
-const agents = new AgentManager(config, db);
 const allowedOrigins = new Set([
   `http://localhost:${config.port}`,
   `http://127.0.0.1:${config.port}`,
@@ -63,7 +50,41 @@ app.setErrorHandler((error, request, reply) => {
   reply.code(status >= 400 && status < 600 ? status : 500).send({ error: redactSecrets(failure.message || "Request failed", config.sensitiveValues) });
 });
 
-await registerRoutes(app, { config, db, agents, allowedOrigins });
+if (config.backend === "dsh") {
+  const { registerDsh } = await import("./http/dsh.js");
+  registerDsh(app, config);
+} else {
+  const { AgentManager } = await import("./session/agent-manager.js");
+  const { AppDatabase } = await import("./data/db.js");
+  const { canonicalPath } = await import("./data/projects.js");
+  const { registerRoutes } = await import("./http/routes.js");
+  const db = new AppDatabase(config.databasePath);
+  // Older builds could store one folder under several spellings of its path; fold them together.
+  {
+    const canonicalOf = new Map<string, string>();
+    for (const projectId of db.projectIds()) canonicalOf.set(projectId, await canonicalPath(projectId));
+    const merged = db.mergeProjectAliases(canonicalOf);
+    if (merged) app.log.info({ merged }, "merged sessions stored under another spelling of their project path");
+  }
+  const agents = new AgentManager(config, db);
+  await registerRoutes(app, { config, db, agents, allowedOrigins });
+  let watcherTimer: NodeJS.Timeout | undefined;
+  const watcher = chokidar.watch(join(config.claudeConfigDir, "projects"), {
+    ignoreInitial: true,
+    depth: 2,
+    awaitWriteFinish: { stabilityThreshold: 300, pollInterval: 100 },
+  });
+  watcher.on("all", (_event, changedPath) => {
+    if (watcherTimer) clearTimeout(watcherTimer);
+    watcherTimer = setTimeout(() => agents.notifyExternalChange(changedPath), 500);
+  });
+  app.addHook("onClose", async () => {
+    if (watcherTimer) clearTimeout(watcherTimer);
+    await watcher.close();
+    await agents.shutdown();
+    db.close();
+  });
+}
 
 if (process.env.NODE_ENV === "production") {
   const webRoot = resolve(process.cwd(), "dist/web");
@@ -89,27 +110,9 @@ if (process.env.NODE_ENV === "production") {
   app.addHook("onClose", async () => vite.close());
 }
 
-let watcherTimer: NodeJS.Timeout | undefined;
-const watcher = chokidar.watch(join(config.claudeConfigDir, "projects"), {
-  ignoreInitial: true,
-  depth: 2,
-  awaitWriteFinish: { stabilityThreshold: 300, pollInterval: 100 },
-});
-watcher.on("all", (_event, changedPath) => {
-  if (watcherTimer) clearTimeout(watcherTimer);
-  watcherTimer = setTimeout(() => agents.notifyExternalChange(changedPath), 500);
-});
-
-app.addHook("onClose", async () => {
-  if (watcherTimer) clearTimeout(watcherTimer);
-  await watcher.close();
-  await agents.shutdown();
-  db.close();
-});
-
 try {
   await app.listen({ host: config.host, port: config.port });
-  const displayHost = preferredLanHost(config.localHostname, localIpAddresses());
+  const displayHost = config.backend === "dsh" ? "127.0.0.1" : preferredLanHost(config.localHostname, localIpAddresses());
   const appUrl = `http://${displayHost}:${config.port}`;
   app.log.info({ url: appUrl }, "Claude Remoter ready");
   process.stdout.write(`\nClaude Remoter started\nOpen: ${appUrl}\n\n`);

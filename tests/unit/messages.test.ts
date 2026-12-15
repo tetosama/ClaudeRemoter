@@ -13,6 +13,16 @@ describe("message normalization", () => {
     expect(message?.blocks[2].input).toEqual({ command: "pwd", token: "[REDACTED]" });
   });
 
+  it("normalizes per-response Claude tokens without copying provider fields onto messages", () => {
+    const message = {content:"hello", usage:{input_tokens:12, output_tokens:8, cache_read_input_tokens:30,
+      cache_creation_input_tokens:5, provider:"private"}};
+    expect(normalizeTranscriptMessage({type:"assistant",message})?.usage).toEqual({
+      inputTokens:47, outputTokens:8, cacheReadTokens:30, cacheWriteTokens:5,
+    });
+    expect(normalizeTranscriptMessage({type:"user",message})?.usage).toBeUndefined();
+    expect(normalizeTranscriptMessage({type:"assistant",message:{...message,usage:{input_tokens:7}}})?.usage).toBeUndefined();
+  });
+
   it("extracts only text deltas", () => {
     expect(streamDeltaFromSdkMessage({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "a" } } })).toBe("a");
     expect(streamDeltaFromSdkMessage({ type: "assistant" })).toBeNull();

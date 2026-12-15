@@ -39,11 +39,12 @@ export function QuestionCard({ value, onSubmit }: { value: { interactionId: stri
 }
 
 // Show the pending tool call and collect the allow or deny decision.
-export function PermissionCard({ value, onDecision }: { value: { toolName: string; input: unknown }; onDecision: (decision: "allow" | "deny", message?: string) => void }) {
+export function PermissionCard({ value, onDecision, review }: {
+  review?: { title: string; summary: string; digest: string; allow: string; deny: string; disabled: boolean }; value: { toolName: string; input: unknown }; onDecision: (decision: "allow" | "deny", message?: string) => void }) {
   const [message, setMessage] = useState("");
   const glass = useGlass<HTMLElement>("card");
-  return <section className="interaction-card permission-card glass-surface" ref={glass}><div className="interaction-title"><span className="warn"><ShieldAlert size={16} /></span><div><strong>Waiting for tool permission</strong><p>Claude wants to run {value.toolName}</p></div></div>
-    <pre>{pretty(value.input)}</pre><input className="input" value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Denial reason or alternative (optional)" />
-    <div className="decision-row"><button className="btn danger" onClick={() => onDecision("deny", message)}>Deny</button><button className="btn primary" onClick={() => onDecision("allow")}>Allow once</button></div>
+  return <section className="interaction-card permission-card glass-surface" ref={glass}><div className="interaction-title"><span className="warn"><ShieldAlert size={16} /></span><div><strong>{review?.title ?? "Waiting for tool permission"}</strong><p>{review ? value.toolName : "Claude wants to run " + value.toolName}</p></div></div>
+    {review ? <><p>{review.summary}</p><pre>{review.digest}</pre></> : <><pre>{pretty(value.input)}</pre><input className="input" value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Denial reason or alternative (optional)" /></>}
+    <div className="decision-row"><button className="btn danger" disabled={review?.disabled} onClick={() => onDecision("deny", message)}>{review?.deny ?? "Deny"}</button><button className="btn primary" disabled={review && (review.disabled || !review.summary.trim())} onClick={() => onDecision("allow")}>{review?.allow ?? "Allow once"}</button></div>
   </section>;
 }

@@ -1,8 +1,9 @@
-import { chmod, mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  loadRuntimeConfig,
   guessClaudeConfigDir,
   isPathInside,
   preferredLanHost,
@@ -83,5 +84,30 @@ describe("custom Claude command", () => {
     expect(resolveClaudeConfigDir("/stored/dir")).toBe("/stored/dir");
     process.env.CLAUDE_REMOTER_CLAUDE_CONFIG_DIR = "/override/dir";
     expect(resolveClaudeConfigDir("/stored/dir")).toBe("/override/dir");
+  });
+});
+
+describe("DSH backend", () => {
+  it("uses loopback and an independent port without loading Claude files or a project", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "remoter-dsh-"));
+    try {
+      vi.stubEnv("CLAUDE_REMOTER_DATA_DIR", dir);
+      vi.stubEnv("CLAUDE_REMOTER_BACKEND", "dsh");
+      vi.stubEnv("CLAUDE_REMOTER_PORT", "8444");
+      await writeFile(join(dir, "config.json"), JSON.stringify({
+        host: "0.0.0.0", port: 8443, projectRoot: join(dir, "missing"),
+      }));
+      await writeFile(join(dir, "auth.json"), JSON.stringify({
+        sessionSecret: "fixture", passwordSalt: "fixture", passwordHash: "fixture",
+      }));
+      expect(await loadRuntimeConfig()).toMatchObject({
+        host: "127.0.0.1", port: 8444, backend: "dsh", databasePath: "", claudeConfigDir: "",
+      });
+      vi.stubEnv("CLAUDE_REMOTER_PORT", "70000");
+      await expect(loadRuntimeConfig()).rejects.toThrow("Invalid port");
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, {recursive:true, force:true});
+    }
   });
 });
