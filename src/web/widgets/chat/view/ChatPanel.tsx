@@ -1,5 +1,5 @@
 // Chat panel: transcript, live streaming, uploads, interaction cards and the message composer.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { MessageView, ProcessView, buildTranscript } from "@/entities/message";
 import { useLiveSession } from "@/features/live-session";
 import { Markdown } from "@/shared/ui/Markdown";
@@ -17,6 +17,9 @@ import type {
   AppConfigDto, BackgroundTaskDto, ContentBlockDto, EffortLevel, MessageDto, PermissionMode, ProjectDto,
   QuestionDto, ServerEvent, SessionDto, SessionState, TasksChangedDto, UploadDto,
 } from "@shared/protocol";
+
+// How long streamed tokens are collected before the live reply re-renders.
+const DELTA_FLUSH_MS = 50;
 
 // The loaded slice of saved history and where the next older page starts.
 type History = { messages: MessageDto[]; hasMore: boolean; olderOffset: number };
@@ -71,7 +74,30 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const turnLiveRef = useRef(false);
   const historyTimerRef = useRef<number | undefined>(undefined);
   const listTimerRef = useRef<number | undefined>(undefined);
-  useEffect(() => () => { window.clearTimeout(historyTimerRef.current); window.clearTimeout(listTimerRef.current); }, []);
+  // Streamed tokens arrive dozens of times a second; collect them and render at most every
+  // DELTA_FLUSH_MS so a long reply is not re-parsed as markdown once per token.
+  const deltaBufferRef = useRef("");
+  const deltaTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    window.clearTimeout(historyTimerRef.current); window.clearTimeout(listTimerRef.current); window.clearTimeout(deltaTimerRef.current);
+  }, []);
+  const appendDelta = useCallback((chunk: string) => {
+    deltaBufferRef.current += chunk;
+    if (deltaTimerRef.current !== undefined) return;
+    deltaTimerRef.current = window.setTimeout(() => {
+      deltaTimerRef.current = undefined;
+      const pending = deltaBufferRef.current;
+      deltaBufferRef.current = "";
+      if (pending) setLiveDelta((value) => value + pending);
+    }, DELTA_FLUSH_MS);
+  }, []);
+  // Drop the streamed text, including tokens still waiting to be shown.
+  const clearDelta = useCallback(() => {
+    window.clearTimeout(deltaTimerRef.current);
+    deltaTimerRef.current = undefined;
+    deltaBufferRef.current = "";
+    setLiveDelta("");
+  }, []);
 
   // Fetch one page of history, counted back from the newest message.
   const fetchPage = useCallback((offset: number) => api<{ messages: MessageDto[]; hasMore: boolean; nextOffset: number }>(
@@ -116,11 +142,11 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
   const handleEvent = useCallback((event: ServerEvent) => {
     switch (event.type) {
       case "session.metadata": onSessionUpdate(event.payload as SessionDto); break;
-      case "assistant.delta": setLiveDelta((value) => value + String((event.payload as { text?: string }).text || "")); break;
+      case "assistant.delta": appendDelta(String((event.payload as { text?: string }).text || "")); break;
       case "assistant.message": {
         const value = event.payload as MessageDto;
         setLiveMessages((current) => [...current.filter((item) => item.id !== value.id), value]);
-        setLiveDelta("");
+        clearDelta();
         break;
       }
       case "tool.finished": {
@@ -159,10 +185,10 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
         break;
       case "turn.completed":
       case "turn.interrupted":
-        setQuestion(null); setPermission(null); setLiveMessages([]); setLiveDelta("");
+        setQuestion(null); setPermission(null); setLiveMessages([]); clearDelta();
         loadMessages().catch((cause) => setError(messageOf(cause))); onRefreshSessions(); break;
     }
-  }, [loadMessages, onRefreshSessions, onSessionUpdate]);
+  }, [appendDelta, clearDelta, loadMessages, onRefreshSessions, onSessionUpdate]);
   const live = useLiveSession(session.id, handleEvent);
 
   useEffect(() => { loadMessages().catch((cause) => setError(messageOf(cause))); }, [loadMessages]);
@@ -182,7 +208,13 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
     // Older history landing above the reader is not new content to follow.
     if (restoredRef.current) { restoredRef.current = false; return; }
     if (element && stickRef.current) element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
-  }, [messages, liveMessages, liveDelta, question, permission]);
+  }, [messages, liveMessages, question, permission]);
+  // Streamed text grows many times a second: keep up instantly, since restarting a smooth
+  // scroll on every chunk stutters.
+  useEffect(() => {
+    const element = transcriptRef.current;
+    if (element && liveDelta && stickRef.current) element.scrollTo({ top: element.scrollHeight, behavior: "instant" });
+  }, [liveDelta]);
   // Keep the conversation anchored to its bottom while its box changes height. Opening the
   // keyboard hides the top bar, compacts the composer and then shrinks the whole app to the
   // visible area; without this the messages would jump at each step instead of staying put.
@@ -254,13 +286,21 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
     } catch (cause) { setError(messageOf(cause)); }
   };
 
-  const allMessages = [...messages, ...liveMessages];
+  // Messages are memoized and only re-render when they change, so their fork handler must stay
+  // the same function across renders; it calls through to the latest forkAt.
+  const forkRef = useRef(forkAt);
+  forkRef.current = forkAt;
+  const handleFork = useCallback((messageId: string) => { void forkRef.current(messageId); }, []);
+
+  const allMessages = useMemo(() => [...messages, ...liveMessages], [messages, liveMessages]);
   // The last turn stays unfolded while Claude is still working on it; finished turns fold their work.
   const turnActive = session.state === "running" || session.state === "waiting" || liveMessages.length > 0;
   turnLiveRef.current = turnActive || liveDelta.length > 0;
-  const transcript = buildTranscript(allMessages, turnActive);
+  // Folding builds new message objects, so redo it only when the messages change, not on
+  // every keystroke or streamed token, or every memoized message would render again.
+  const transcript = useMemo(() => buildTranscript(allMessages, turnActive), [allMessages, turnActive]);
   const renderMessage = (message: MessageDto, key: string) => <MessageView key={key} message={message}
-    onFork={message.id.startsWith("optimistic-") ? undefined : () => forkAt(message.id)} />;
+    onFork={message.id.startsWith("optimistic-") ? undefined : handleFork} />;
   const working = session.state === "running" || session.state === "waiting";
   // Keep the message box focused when send/stop is tapped: blurring it would close the keyboard
   // and, on phones, restore the hidden toolbar row so the button jumps out from under the finger.
@@ -287,7 +327,7 @@ export function ChatPanel({ session, project, config, onSessionUpdate, onRefresh
             {hasMore && <div className="load-older" aria-live="polite">{loadingOlder && <LoaderCircle size={16} className="spin" aria-label="Loading earlier messages" />}</div>}
             {!allMessages.length && !liveDelta && <div className="conversation-empty"><Logo size={36} /><h3>Start here</h3><p>Runs on this Mac and saves into Claude Code's native session history.</p></div>}
             {transcript.map((item) => item.kind === "message" ? renderMessage(item.message, item.key) :
-              <ProcessView key={item.key} stats={item.stats}>{item.messages.map((message, index) => renderMessage(message, `${message.id}-${index}`))}</ProcessView>)}
+              <ProcessView key={item.key} stats={item.stats}>{() => item.messages.map((message, index) => renderMessage(message, `${message.id}-${index}`))}</ProcessView>)}
             {liveDelta && <div className="message assistant streaming"><div className="avatar"><Logo size={24} /></div><div className="message-body"><Markdown text={liveDelta} streaming /></div></div>}
             {working && !liveDelta && !question && !permission && <div className="message assistant waiting-row"><div className="avatar"><Logo size={24} /></div><div className="waiting"><i /><i /><i /></div></div>}
             {question && <QuestionCard value={question} onSubmit={(answers) => {

@@ -1,5 +1,5 @@
 // Renders assistant markdown text with GitHub-flavored syntax and LaTeX math support.
-import { isValidElement, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
+import { isValidElement, memo, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import type { Nodes } from "mdast";
 import "katex/dist/katex.min.css";
 import ReactMarkdown from "react-markdown";
@@ -7,6 +7,7 @@ import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import type { VFile } from "vfile";
+import { copyText } from "../lib/clipboard";
 
 // remark-math renders single-line `$$…$$` as inline math, but chat output
 // usually means a display block, so $$-delimited nodes become math-display.
@@ -42,10 +43,8 @@ function CodeBlock({ children, ...props }: ComponentProps<"pre">) {
   const code = isValidElement(children) ? children as ReactElement<{ className?: string; children?: ReactNode }> : null;
   const language = /language-([\w+-]+)/.exec(code?.props.className || "")?.[1] || "text";
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(textOf(children).replace(/\n$/, ""));
-      setCopied(true); window.setTimeout(() => setCopied(false), 1400);
-    } catch { /* clipboard blocked */ }
+    if (!await copyText(textOf(children).replace(/\n$/, ""))) return;
+    setCopied(true); window.setTimeout(() => setCopied(false), 1400);
   };
   return <div className="code-block">
     <div className="code-head"><span>{language}</span><button type="button" className={`code-copy ${copied ? "done" : ""}`} onClick={copy}>{copied ? "Copied" : "Copy"}</button></div>
@@ -59,17 +58,17 @@ const components = {
   a: (props: ComponentProps<"a">) => <a {...props} target="_blank" rel="noreferrer" />,
 };
 
+const remarkPlugins = [remarkGfm, remarkMath, remarkInlineDisplayMath];
+const rehypePlugins: NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]> = [[rehypeKatex, { throwOnError: false }]];
+
 // Render the given markdown inside the shared styling wrapper; `streaming` adds the live caret.
-export function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+// Memoized: parsing is the costliest part of a long transcript, so unchanged text is never re-parsed.
+export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
   return (
     <div className={`markdown ${streaming ? "streaming" : ""}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath, remarkInlineDisplayMath]}
-        rehypePlugins={[[rehypeKatex, { throwOnError: false }]]}
-        components={components}
-      >
+      <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}>
         {text}
       </ReactMarkdown>
     </div>
   );
-}
+});
