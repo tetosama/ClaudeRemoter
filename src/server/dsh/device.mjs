@@ -44,12 +44,10 @@ function replyUsage(data) {
     ...(cacheReadTokens != null && {cacheReadTokens}), ...(cacheWriteTokens != null && {cacheWriteTokens})};
 }
 
-// Only use the committed ChatOCV DeepSeek display blocks shown by Harness.
+// Harness displays committed reasoning blocks regardless of provider, model or alias.
 // Attempt frames have no model source. Never use them to reconstruct Thinking.
 function displayThinking(message, clean) {
-  const source = message.source;
-  if (message.role !== "assistant" || source?.kind !== "model" || source.provider !== "chatocv" ||
-      !/^deepseek(?:[-./]|$)/i.test(text(source.model))) return "";
+  if (message.role !== "assistant" || message.source?.kind !== "model") return "";
   const visible = [];
   for (const block of parts(message.content)) {
     if (block?.type !== "reasoning" || block.hidden || block.private || block.redacted) continue;

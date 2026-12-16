@@ -9,7 +9,7 @@ const result = (seq: number, id: string, value: string) => ({
 });
 
 describe("DSH timeline", () => {
-  it("shows elapsed time without provider reasoning, hidden prompts or proposed tool arguments", () => {
+  it("omits unverified reasoning, hidden prompts and proposed tool arguments", () => {
     const message = {content:[{type:"reasoning",text:"private"}, {type:"tool-call", input:"private"}, {type:"text",text:"ok"}]};
     const item = project({type:"assistant/message",seq:9,data:{message,stream:[{type:"reasoning-chunks",dt:[0,27,42]}]}},clean);
     expect(item.blocks).toEqual([{type:"thinking",text:"",durationMs:69,status:"done"},{type:"text",text:"ok"}]);
@@ -22,21 +22,28 @@ describe("DSH timeline", () => {
     type:"assistant/message", seq:1, data:{message:{role:"assistant",source:origin,content}}
   });
 
-  it("shows only sanitized display blocks from completed ChatOCV DeepSeek steps", async () => {
+  it.each([
+    source,
+    {...source, model:"selected-large"},
+    {...source, model:"new-model-v2"},
+    {...source, provider:"local", model:"custom/agent:latest"},
+  ])("sanitizes completed steps from $provider/$model", async origin => {
     const content = [
       {type:"reasoning", text:"<signature>private</signature>\nShown SENSITIVE", signature:"private"},
       {type:"reasoning", text:"private",hidden:true},
+      {type:"reasoning", text:"private",private:true},
+      {type:"reasoning", text:"private",redacted:true},
       {type:"reasoning", text:"<signature>private"},
       {type:"reasoning", text:"Second"},
       {type:"text", text:"Answer"}
     ];
-    const event = reply(content);
+    const event = reply(content, origin);
     const item = project(event,clean);
     expect(item.blocks[0].text).toBe("Shown [redacted]\n\nSecond");
     expect(JSON.stringify(item)).not.toMatch(/private|SENSITIVE/);
-    for (const origin of [{...source,provider:"other"},{...source,kind:"system"},{...source,model:"unknown"}]) {
-      expect(project(reply(content,origin),clean).blocks[0].text).toBe("");
-    }
+    expect(project(reply(content,{...origin,kind:"system"}),clean).blocks[0].text).toBe("");
+    const untrusted = {...event.data.message,role:"user"};
+    expect(project({...event,data:{message:untrusted}},clean).blocks[0].text).toBe("");
     const updates:any[] = [];
     const reader = await follow({
       port:{async *follow(){yield {type:"snapshot",records:[],cursor:0}; yield {type:"event",event};}},
@@ -51,7 +58,8 @@ describe("DSH timeline", () => {
   it("keeps long Thinking and answer pages independent under the same event cursor", async () => {
     const thought = "T".repeat(8191)+"🌞SENSITIVE";
     const answer = "A".repeat(8192)+"尾部";
-    const events = [reply([{type:"reasoning",text:thought},{type:"text",text:answer}])];
+    const events = [reply([{type:"reasoning",text:thought},{type:"text",text:answer}],
+      {...source, provider:"local", model:"custom/agent:latest"})];
     const [a,b] = pageOf(events,false,clean,cursor).items[0].blocks;
     expect(a.more).toEqual(b.more);
     const port = {page:async()=>({events})};
