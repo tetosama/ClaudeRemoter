@@ -13,7 +13,7 @@ import type { Options, Mounted } from "./contract";
 
 export { dshClient } from "../dsh/api";
 export const apiMajor = 2;
-export function Embedded({ adapter, locale }: Options) {
+export function Embedded({ adapter, locale, enterSends }: Options) {
   const s = useSyncExternalStore(adapter.subscribe, adapter.getSnapshot);
   const [blocked, setBlocked] = useState(false);
   const messages = useMemo((): MessageDto[] => {
@@ -41,7 +41,7 @@ export function Embedded({ adapter, locale }: Options) {
     : s.capabilities.send ? (zh ? "就绪" : "Ready") : (zh ? "只读" : "Read only");
   const hint = !online ? (zh ? "连接并同步后可操作" : "Controls resume after sync")
     : !s.capabilities.send ? (zh ? "只读。请在 Harness 选择「添加浏览器」，然后在这里重新确认配对。" : "Read-only. Choose Add browser in Harness and confirm pairing again in this browser.")
-    : (zh ? "回车发送 · Shift + 回车换行" : "Enter to send · Shift + Enter for a new line");
+    : undefined;
   const tools = useDshTools(adapter, s, zh, canSend);
   const a = s.approval;
   const expired = a && (a.state === "expired" || a.expiresAt <= Date.now());
@@ -52,7 +52,7 @@ export function Embedded({ adapter, locale }: Options) {
     hasMore={s.hasMore && online} loadingOlder={s.loadingOlder} loadOlder={adapter.loadOlder} canSend={canSend && !tools.busy}
     attachments={tools.attachments} controls={tools.controls} hasUploads={tools.hasUploads} handleFork={tools.fork}
     send={text => { if (tools.hasUploads) return tools.submit(text); const sent = adapter.send(text); setBlocked(!sent); return sent; }}
-    hint={hint} notices={<>{tools.notices}{blocked && <p role="alert" className="inline-error">{zh ? "未发送，请检查敏感信息、消息长度和连接状态。" : "Not sent. Check for secrets, length and connection."}</p>}</>}
+    hint={hint} enterSends={enterSends} notices={<>{tools.notices}{blocked && <p role="alert" className="inline-error">{zh ? "未发送，请检查敏感信息、消息长度和连接状态。" : "Not sent. Check for secrets, length and connection."}</p>}</>}
     interaction={a && <PermissionCard key={a.id} value={{toolName:a.tool, input:null}}
       review={{
         title: a.state === "resolved" ? (zh ? "已处理" : "Resolved") : expired ? (zh ? "审批已过期" : "Expired")

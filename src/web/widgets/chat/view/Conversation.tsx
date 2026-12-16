@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, FolderOpen, LoaderCircle, Square } from "lucide-react";
 import { MessageView, ProcessView, buildTranscript } from "@/entities/message";
 import { useGlass } from "@/shared/ui/glass";
@@ -13,14 +13,26 @@ type Props = {
   hasMore: boolean; loadingOlder: boolean; loadOlder: () => void; working: boolean; stopping: boolean;
   stop: () => void; send: (text: string) => boolean | Promise<boolean>; canSend: boolean; canStop: boolean; hasUploads?: boolean;
   interaction?: ReactNode; notices?: ReactNode; attachments?: ReactNode; controls?: ReactNode; details?: ReactNode;
-  embedded?: boolean; zh?: boolean; hint?: string;
+  embedded?: boolean; zh?: boolean; hint?: string; enterSends?: boolean;
 };
+
+const touchPointer = typeof window !== "undefined" ? window.matchMedia?.("(pointer: coarse)") : undefined;
+function subscribePointer(refresh: () => void) {
+  touchPointer?.addEventListener("change", refresh);
+  return () => touchPointer?.removeEventListener("change", refresh);
+}
+const usesTouch = () => touchPointer?.matches ?? false;
 
 // Both entry points share the transcript, scroll anchoring, IME guard and composer.
 export function Conversation(props: Props) {
   const { id, project, title, state, tone, badge, connection, messages: allMessages, turnActive,
     liveDelta, handleFork, hasMore, loadingOlder, loadOlder, working, stopping, stop, canSend, canStop,
     hasUploads, interaction, notices, attachments, controls, details, embedded, zh, hint } = props;
+  const touch = useSyncExternalStore(subscribePointer, usesTouch, () => false);
+  const enterSends = props.enterSends ?? !touch;
+  const shortcut = enterSends
+    ? (zh ? "回车发送 · Shift + 回车换行" : "Enter to send · Shift + Enter for a new line")
+    : (zh ? "回车换行 · Ctrl/⌘ + 回车发送" : "Enter for a new line · Ctrl/⌘ + Enter to send");
   const [text, setText] = useState("");
   const send = () => {
     if (working || !canSend || (!text.trim() && !hasUploads)) return;
@@ -151,7 +163,14 @@ export function Conversation(props: Props) {
             <div className="composer glass-surface" ref={composerGlass}>
               {attachments}
               <textarea disabled={embedded && !canSend && !working} aria-label={embedded ? (zh ? "发送消息" : "Message Harness") : "Message to Claude"} value={text} onChange={(event) => setText(event.target.value)}
-                {...ime.handlers} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !ime.isComposing(event)) { event.preventDefault(); send(); } }}
+                enterKeyHint={enterSends ? "send" : "enter"}
+                {...ime.handlers} onKeyDown={(event) => {
+                  if (event.key !== "Enter" || ime.isComposing(event)) return;
+                  if (event.ctrlKey || event.metaKey || (enterSends && !event.shiftKey && !event.altKey)) {
+                    event.preventDefault();
+                    send();
+                  }
+                }}
                 placeholder={embedded ? (working ? (zh ? "处理中…" : "Working…") : (zh ? "输入消息" : "Message Harness")) : working ? "Claude is working…" : "Message Claude"} rows={1} ref={textareaRef} />
               <div className="composer-actions">
                 {controls}
@@ -164,7 +183,9 @@ export function Conversation(props: Props) {
                   <button key="send" className="send-button glass-surface" ref={buttonGlass} onMouseDown={keepComposerFocus} onClick={send} disabled={!canSend || (!text.trim() && !hasUploads)} aria-label={zh ? "发送" : "Send"} title={zh ? "发送" : "Send"}><ArrowUp size={17} strokeWidth={2.4} /></button>}
               </div>
             </div>
-            <p className="disclaimer">{hint ?? "Enter to send · Shift + Enter for a new line · Runs on this Mac"}</p>
+            {hint ? <p className="disclaimer">{hint}</p> : !touch && (
+              <p className="disclaimer">{shortcut}{!embedded && " · Runs on this Mac"}</p>
+            )}
           </div>
         </div>
       </section>

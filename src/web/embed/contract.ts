@@ -21,6 +21,6 @@ export interface Adapter {
   interrupt(): void;
   decide(id: string, decision: "allow_once" | "deny"): void;
 }
-export type Display = { theme: "dark" | "light"; locale: string };
+export type Display = { theme: "dark" | "light"; locale: string; enterSends?: boolean };
 export type Options = Display & { adapter: Adapter; onError?: () => void };
 export interface Mounted { update(options: Display): void; dispose(): void }

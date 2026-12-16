@@ -64,6 +64,27 @@ export async function verify(out) {
       };
     });
     assert.deepEqual(layout, {lines:[1,1,1,1], longPathWraps:true, scrolls:true, contained:true});
+    // A narrow desktop window still sends. Switching to touch must preserve the draft.
+    const cdp = await page.context().newCDPSession(page);
+    const shortcut = page.locator(".disclaimer");
+    await shortcut.waitFor();
+    assert.equal(await input.getAttribute("enterkeyhint"), "send");
+    await input.fill("第一行");
+    await input.press("Shift+Enter");
+    assert.equal(await input.inputValue(), "第一行\n");
+    await cdp.send("Emulation.setTouchEmulationEnabled", {enabled:true});
+    await shortcut.waitFor({state:"hidden"});
+    assert.equal(await input.getAttribute("enterkeyhint"), "enter");
+    await input.press("Enter");
+    assert.equal(await input.inputValue(), "第一行\n\n");
+    assert.deepEqual(await page.evaluate(()=>window.fixture.calls),[]);
+    await page.evaluate(()=>window.fixture.patch({connection:"offline"}));
+    await shortcut.waitFor();
+    assert.match(await shortcut.textContent(), /同步/);
+    await page.evaluate(()=>window.fixture.patch({connection:"online"}));
+    await cdp.send("Emulation.setTouchEmulationEnabled", {enabled:false});
+    await cdp.detach();
+    await page.getByText(/回车发送/).waitFor();
     await input.fill("中文输入");
     // Hosts can share their palette with the session without changing the standalone app.
     await page.addStyleTag({content:`
@@ -85,7 +106,7 @@ export async function verify(out) {
     await page.getByRole("button",{name:"发送",exact:true}).click();
     await page.getByLabel("停止",{exact:true}).click();
     await page.getByLabel("停止中").waitFor();
-    await page.evaluate(()=>window.fixture.patch({stopping:false,messages:[
+    await page.evaluate(()=>window.fixture.patch({stopping:false,hasMore:true,messages:[
       {id:"m-1",role:"assistant",blocks:[{type:"thinking",text:"Summary"}]},
       {id:"m-2",role:"assistant",blocks:[{type:"tool_use",toolName:"Bash",command:"echo test",toolUseId:"a"}]},
       {id:"m-3",role:"assistant",blocks:[{type:"tool_result",text:"test",toolUseId:"a"}]},
@@ -114,12 +135,24 @@ export async function verify(out) {
       if (!await older.count()) throw error;
     });
     await page.getByText("Older",{exact:true}).waitFor();
+    await input.fill("Desktop");
+    await input.press("Enter");
+    await page.getByLabel("Stop", {exact:true}).waitFor();
+    await page.evaluate(()=>{
+      window.fixture.patch({state:"idle"});
+      window.fixture.instance.update({theme:"dark",locale:"en",enterSends:false});
+    });
+    await page.getByText(/Ctrl.*Enter to send/).waitFor();
+    await input.fill("Preference");
+    await input.press("Enter");
+    assert.equal(await input.inputValue(), "Preference\n");
+    await input.press("Control+Enter");
     const state=await page.evaluate(()=>{
       const {instance,listeners,calls}=window.fixture;
       instance.dispose();instance.dispose();
       return {n:listeners.size,calls};
     });
-    assert.deepEqual(state,{n:0,calls:["继续","stop"]});
+    assert.deepEqual(state,{n:0,calls:["继续","stop","Desktop","Preference\n"]});
     const command = "echo " + "long-path/".repeat(40) + "\n  " + "x".repeat(320);
     await page.evaluate(async (command) => {
       const view = await import("/remoter.js");
